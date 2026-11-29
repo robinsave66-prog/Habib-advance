@@ -1,6 +1,10 @@
 name: Mixed Font Regression Test
 
 on:
+  push:
+    branches: ['test/**']
+    paths:
+      - '.github/workflows/mixed-font-regression.yml'
   workflow_dispatch:
 
 permissions:
