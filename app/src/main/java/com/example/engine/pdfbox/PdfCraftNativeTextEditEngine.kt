@@ -177,7 +177,6 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
      * selection belongs to one supported standard-font run.
      */
     private fun selectedRunStyleRanges(
-        private fun selectedRunStyleRanges(
         sourcePdf: File,
         pageIndex: Int,
         selectedText: String,
