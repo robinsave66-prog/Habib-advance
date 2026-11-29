@@ -96,10 +96,9 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
             val selectedRange = target.match!!.range
             val replacementParagraph = target.originalText.replaceRange(selectedRange, newText)
             val ranges = selectedRunStyleRanges(
-                session = session,
-                documentId = documentId,
-                pageNumber = pageNumber,
-                paragraph = target.paragraph,
+                sourcePdf = cacheInput,
+                pageIndex = pageIndex,
+                selectedText = oldText,
                 editorText = target.originalText,
                 selectedStart = selectedRange.first,
                 selectedEndExclusive = selectedRange.last + 1,
@@ -178,59 +177,70 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
      * selection belongs to one supported standard-font run.
      */
     private fun selectedRunStyleRanges(
-        session: MobileSession,
-        documentId: Long,
-        pageNumber: Int,
-        paragraph: JSONObject,
+        private fun selectedRunStyleRanges(
+        sourcePdf: File,
+        pageIndex: Int,
+        selectedText: String,
         editorText: String,
         selectedStart: Int,
         selectedEndExclusive: Int,
         replacementText: String
     ): JSONArray {
-        val paragraphLines = paragraph.optJSONArray("lines") ?: return JSONArray()
-        val listedLines = execute(
-            session,
-            "text_lines",
-            JSONObject().put("doc", documentId).put("page", pageNumber)
-        ).optJSONArray("lines") ?: return JSONArray()
-
-        var cursor = 0
-        var selectedLine: JSONObject? = null
-        for (index in 0 until paragraphLines.length()) {
-            val lineNumber = paragraphLines.optInt(index, 0)
-            val line = listedLines.optJSONObject(lineNumber - 1) ?: continue
-            val lineText = line.optString("text")
-            if (lineText.isEmpty()) continue
-            val start = editorText.indexOf(lineText, cursor)
-            if (start < 0) continue
-            val end = start + lineText.length
-            if (selectedStart >= start && selectedEndExclusive <= end) {
-                selectedLine = line
-                break
+        // Paragraph/line summaries expose only a base style. A mixed-style paragraph
+        // therefore cannot identify the selected run. Read the actual source glyphs
+        // from PDFBox and use the font attached to the selected characters.
+        data class Glyph(val text: String, val fontName: String, val start: Int, val end: Int)
+        val glyphs = ArrayList<Glyph>()
+        val stripper = object : com.tom_roush.pdfbox.text.PDFTextStripper() {
+            private val content = StringBuilder()
+            override fun processTextPosition(position: com.tom_roush.pdfbox.text.TextPosition) {
+                val value = position.unicode ?: ""
+                if (value.isNotEmpty()) {
+                    val start = content.length
+                    content.append(value)
+                    glyphs += Glyph(value, position.font.name, start, content.length)
+                }
+                super.processTextPosition(position)
             }
-            cursor = end
+            fun extractedText(): String = content.toString()
         }
+        stripper.startPage = pageIndex + 1
+        stripper.endPage = pageIndex + 1
+        val extracted = com.tom_roush.pdfbox.pdmodel.PDDocument.load(sourcePdf).use { document ->
+            stripper.getText(document)
+            stripper.extractedText()
+        }
+        if (extracted.isEmpty() || glyphs.isEmpty()) return JSONArray()
 
-        val selected = selectedLine ?: return JSONArray()
-        val font = selected.optString("font").lowercase().takeIf { it.isNotBlank() } ?: return JSONArray()
+        val parts = selectedText.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (parts.isEmpty()) return JSONArray()
+        val match = Regex(parts.joinToString("\\s+") { Regex.escape(it) }).find(extracted)
+            ?: return JSONArray()
+        val selectedGlyphs = glyphs.filter { it.end > match.range.first && it.start <= match.range.last }
+        if (selectedGlyphs.isEmpty()) return JSONArray()
+        val sourceFont = selectedGlyphs.first().fontName
+        if (selectedGlyphs.any { it.fontName != sourceFont }) return JSONArray()
+
+        val font = sourceFont.lowercase()
         val family = when {
-            font.contains("helvetica") -> "helvetica"
+            font.contains("helvetica") || font.contains("arial") -> "helvetica"
             font.contains("times") -> "times"
             font.contains("courier") -> "courier"
             else -> return JSONArray()
         }
-        val bold = selected.optBoolean("bold")
-        val italic = selected.optBoolean("italic")
+        val bold = font.contains("bold") || font.contains("black") || font.contains("demi")
+        val italic = font.contains("italic") || font.contains("oblique")
         val startByte = editorText.substring(0, selectedStart).toByteArray(Charsets.UTF_8).size
         val endByte = startByte + replacementText.toByteArray(Charsets.UTF_8).size
-        if (startByte >= endByte) return JSONArray()
+        if (startByte >= endByte || selectedEndExclusive <= selectedStart) return JSONArray()
 
-        val range = JSONObject()
-            .put("range", JSONArray().put(startByte).put(endByte))
-            .put("font", family)
-            .put("bold", bold)
-            .put("italic", italic)
-        return JSONArray().put(range)
+        return JSONArray().put(
+            JSONObject()
+                .put("range", JSONArray().put(startByte).put(endByte))
+                .put("font", family)
+                .put("bold", bold)
+                .put("italic", italic)
+        )
     }
 
     private fun execute(session: MobileSession, tool: String, args: JSONObject): JSONObject {
