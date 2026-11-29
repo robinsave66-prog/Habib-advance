@@ -188,35 +188,41 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
         // Paragraph/line summaries expose only a base style. A mixed-style paragraph
         // therefore cannot identify the selected run. Read the actual source glyphs
         // from PDFBox and use the font attached to the selected characters.
-        data class Glyph(val text: String, val fontName: String, val start: Int, val end: Int)
+        data class Glyph(val text: String, val fontName: String)
         val glyphs = ArrayList<Glyph>()
         val stripper = object : com.tom_roush.pdfbox.text.PDFTextStripper() {
-            private val content = StringBuilder()
             override fun processTextPosition(position: com.tom_roush.pdfbox.text.TextPosition) {
                 val value = position.unicode ?: ""
-                if (value.isNotEmpty()) {
-                    val start = content.length
-                    content.append(value)
-                    glyphs += Glyph(value, position.font.name, start, content.length)
-                }
+                if (value.isNotEmpty()) glyphs += Glyph(value, position.font.name)
                 super.processTextPosition(position)
             }
-            fun extractedText(): String = content.toString()
         }
         stripper.startPage = pageIndex + 1
         stripper.endPage = pageIndex + 1
-        val extracted = com.tom_roush.pdfbox.pdmodel.PDDocument.load(sourcePdf).use { document ->
+        com.tom_roush.pdfbox.pdmodel.PDDocument.load(sourcePdf).use { document ->
             stripper.getText(document)
-            stripper.extractedText()
         }
-        if (extracted.isEmpty() || glyphs.isEmpty()) return JSONArray()
+        if (glyphs.isEmpty()) return JSONArray()
 
-        val parts = selectedText.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-        if (parts.isEmpty()) return JSONArray()
-        val match = Regex(parts.joinToString("\\s+") { Regex.escape(it) }).find(extracted)
-            ?: return JSONArray()
-        val selectedGlyphs = glyphs.filter { it.end > match.range.first && it.start <= match.range.last }
-        if (selectedGlyphs.isEmpty()) return JSONArray()
+        // TextPosition callbacks do not include the synthetic spaces PDFTextStripper
+        // inserts between separate showText operations. Match the selected phrase by
+        // its non-whitespace characters so run boundaries do not shift the glyph offsets.
+        val selectedCharacters = selectedText.filterNot { it.isWhitespace() }
+        if (selectedCharacters.isEmpty()) return JSONArray()
+        val characterGlyphs = glyphs.flatMap { glyph ->
+            glyph.text.filterNot { it.isWhitespace() }.map { character -> character to glyph }
+        }
+        val wanted = selectedCharacters.toList()
+        if (wanted.size > characterGlyphs.size) return JSONArray()
+        val starts = (0..(characterGlyphs.size - wanted.size)).filter { start ->
+            wanted.indices.all { offset -> characterGlyphs[start + offset].first == wanted[offset] }
+        }
+        // Do not guess when the selected phrase appears more than once on the page.
+        if (starts.size != 1) return JSONArray()
+        val selectedGlyphs = characterGlyphs
+            .subList(starts.single(), starts.single() + wanted.size)
+            .map { it.second }
+            .distinct()
         val sourceFont = selectedGlyphs.first().fontName
         if (selectedGlyphs.any { it.fontName != sourceFont }) return JSONArray()
 
