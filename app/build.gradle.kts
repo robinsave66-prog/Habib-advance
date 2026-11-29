@@ -41,6 +41,13 @@ abstract class PreparePdfCraftSource : DefaultTask() {
       workingDir(dir)
       commandLine("git", "checkout", "--detach", revision.get())
     }
+    // This task can run more than once in a single Gradle build (for example,
+    // before unit tests and again before assembleRelease). Restore the pinned
+    // upstream file first so applying the local patch is deterministic.
+    execOperations.exec {
+      workingDir(dir)
+      commandLine("git", "restore", "--source=HEAD", "--worktree", "crates/automation/src/dispatch.rs")
+    }
     execOperations.exec {
       workingDir(dir)
       commandLine("git", "apply", sourcePatch.get().asFile.absolutePath)
