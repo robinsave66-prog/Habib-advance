@@ -17,6 +17,8 @@ concurrency:
 jobs:
   mixed-font:
     runs-on: ubuntu-24.04
+    env:
+      ANDROID_I_WANT_MY_TCG: 'yes'
     timeout-minutes: 45
     steps:
       - name: Checkout source
