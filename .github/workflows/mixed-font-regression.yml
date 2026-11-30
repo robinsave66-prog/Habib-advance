@@ -5,6 +5,7 @@ on:
     branches: ['test/**']
     paths:
       - '.github/workflows/mixed-font-regression.yml'
+      - 'app/src/main/java/com/example/engine/pdfbox/PdfCraftNativeTextEditEngine.kt'
   workflow_dispatch:
 
 permissions:
