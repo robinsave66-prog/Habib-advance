@@ -68,15 +68,4 @@ jobs:
           emulator-boot-timeout: 900
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-          script: |
-            set +e
-            adb wait-for-device
-            adb logcat -c
-            adb logcat -v threadtime -s PdfCraftStyleRange:I > "$RUNNER_TEMP/pdfcraft-style.log" 2>&1 &
-            logcat_pid=$!
-            gradle --no-configuration-cache connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.example.engine.pdfbox.PdfCraftNativeTextEditEngineInstrumentedTest#preservesSelectedRunStyleInsideMixedFontParagraph
-            test_status=$?
-            kill "$logcat_pid" 2>/dev/null
-            wait "$logcat_pid" 2>/dev/null
-            cat "$RUNNER_TEMP/pdfcraft-style.log"
-            exit "$test_status"
+          script: bash .github/scripts/run-mixed-font-regression.sh
