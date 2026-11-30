@@ -220,7 +220,7 @@ class PdfCraftNativeTextEditEngineInstrumentedTest {
         val originalTarget = before.first { it.unicode == "o" }
         val originalSuffix = before.first { it.unicode == "E" }
         val savedPrefix = after.first { it.unicode == "S" }
-        val inserted = after.first { it.unicode == "a" && it.x > savedPrefix.x }
+        val inserted = after.first { it.unicode == "a" && it.x >= originalTarget.x - 0.1f }
         val savedSuffix = after.first { it.unicode == "E" }
 
         assertEquals("Prefix must retain regular font", originalPrefix.fontName, savedPrefix.fontName)
