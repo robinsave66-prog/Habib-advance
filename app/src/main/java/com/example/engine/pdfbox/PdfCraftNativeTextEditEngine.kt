@@ -148,6 +148,7 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
                 "text_paragraphs",
                 JSONObject().put("doc", verificationDocumentId).put("page", pageNumber)
             ).optJSONArray("paragraphs") ?: JSONArray()
+            android.util.Log.i("PdfCraftStyleRange", "verifiedSavedParagraphs=$verified")
             val normalizedExpected = normalize(newText)
             val savedText = buildString {
                 for (index in 0 until verified.length()) {
