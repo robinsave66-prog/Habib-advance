@@ -224,6 +224,11 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
             .map { it.second }
             .distinct()
         val sourceFont = selectedGlyphs.first().fontName
+        android.util.Log.i(
+            "PdfCraftStyleRange",
+            "selectedText=$selectedText editorText=$editorText selectedStart=$selectedStart selectedEnd=$selectedEndExclusive " +
+                "glyphFonts=${selectedGlyphs.map { it.fontName }.distinct()} sourceFont=$sourceFont"
+        )
         if (selectedGlyphs.any { it.fontName != sourceFont }) return JSONArray()
 
         val font = sourceFont.lowercase()
@@ -239,13 +244,15 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
         val endByte = startByte + replacementText.toByteArray(Charsets.UTF_8).size
         if (startByte >= endByte || selectedEndExclusive <= selectedStart) return JSONArray()
 
-        return JSONArray().put(
+        val result = JSONArray().put(
             JSONObject()
                 .put("range", JSONArray().put(startByte).put(endByte))
                 .put("font", family)
                 .put("bold", bold)
                 .put("italic", italic)
         )
+        android.util.Log.i("PdfCraftStyleRange", "computedRange=$result")
+        return result
     }
 
     private fun execute(session: MobileSession, tool: String, args: JSONObject): JSONObject {
