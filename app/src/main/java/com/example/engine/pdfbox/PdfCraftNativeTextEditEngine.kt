@@ -40,9 +40,17 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
 
         val cacheInput = File(context.cacheDir, "pdfcraft-source-${System.nanoTime()}.pdf")
         val outputDirectory = File(context.filesDir, "documents").apply { mkdirs() }
-        val safeName = File(outputFileName).name.ifBlank { "PdfCraft_Edit.pdf" }
-        val output = File(outputDirectory, safeName)
-        output.delete()
+        val safeName = File(outputFileName).name
+            .replace(Regex("[^A-Za-z0-9._-]+"), "_")
+            .removeSuffix(".pdf")
+            .ifBlank { "PdfCraft_Edit" }
+        // Never delete an earlier user export when the same suggested filename is reused.
+        var output = File(outputDirectory, "$safeName.pdf")
+        var suffix = 1
+        while (output.exists()) {
+            output = File(outputDirectory, "$safeName($suffix).pdf")
+            suffix++
+        }
 
         val session = MobileSession()
         var sourceDocumentId: Long? = null
