@@ -201,7 +201,14 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
         val stripper = object : com.tom_roush.pdfbox.text.PDFTextStripper() {
             override fun processTextPosition(position: com.tom_roush.pdfbox.text.TextPosition) {
                 val value = position.unicode ?: ""
-                if (value.isNotEmpty()) glyphs += Glyph(value, position.font.name)
+                if (value.isNotEmpty()) {
+                    // Some real-world PDFs contain font dictionaries without a BaseFont name.
+                    // PDFBox then returns null from getName(); Kotlin's non-null interop used
+                    // to throw before the replacement could be saved. An unnamed font simply
+                    // has no safe standard-family override, so let PdfCraft retain its fallback.
+                    val fontName = runCatching { position.font.name }.getOrNull().orEmpty()
+                    glyphs += Glyph(value, fontName)
+                }
                 super.processTextPosition(position)
             }
         }
