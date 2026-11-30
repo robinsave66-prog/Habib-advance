@@ -304,6 +304,7 @@ class PdfCraftNativeTextEditEngineInstrumentedTest {
     }
 
     @Test
+    // Regression: a repeated save must never destroy the user's earlier exported PDF.
     fun repeatedExportsDoNotOverwriteAnEarlierEditedPdf() = runBlocking {
         val source = createPdf("Start original phrase End")
         val first = engine.replaceText(
