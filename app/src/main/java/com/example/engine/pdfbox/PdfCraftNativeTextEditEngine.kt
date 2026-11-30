@@ -11,6 +11,10 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 
+/** Safely reads optional font names from malformed or incomplete PDF font dictionaries. */
+internal fun safePdfFontName(readName: () -> String?): String =
+    runCatching(readName).getOrNull().orEmpty()
+
 /**
  * Paragraph-level native PDF editing backed by PdfCraft's Rust engine.
  *
@@ -206,7 +210,7 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
                     // PDFBox then returns null from getName(); Kotlin's non-null interop used
                     // to throw before the replacement could be saved. An unnamed font simply
                     // has no safe standard-family override, so let PdfCraft retain its fallback.
-                    val fontName = runCatching { position.font.name }.getOrNull().orEmpty()
+                    val fontName = safePdfFontName { position.font.name }
                     glyphs += Glyph(value, fontName)
                 }
                 super.processTextPosition(position)
