@@ -106,12 +106,10 @@ jobs:
       - name: Prepare Android instrumentation APKs before emulator startup
         if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/open-source-document-engine' || github.ref == 'refs/heads/feature/wps-style-variable-width-pdf-edit' || github.ref == 'refs/heads/fix/direct-page-inline-pdf-text-edit' || github.ref == 'refs/heads/feature/pdfcraft-native-text-engine' || github.ref == 'refs/heads/fix/keep-inline-pdf-editor-focused' || github.ref == 'refs/heads/fix/prevent-native-edit-on-ocr-only-text' || github.ref == 'refs/heads/feat/ocr-scanned-text-replacement' || github.ref == 'refs/heads/feat/adaptive-scanned-pdf-text-replacement' || github.ref == 'refs/heads/fix/tap-to-inline-edit-pdf-text' || github.ref == 'refs/heads/feat/multiword-inline-pdf-text-selection' || startsWith(github.ref, 'refs/heads/test/') || inputs.publish_apk == true }}
         run: |
-          # Compile and package both APKs before the emulator consumes runner resources.
           gradle --no-configuration-cache assembleDebug assembleDebugAndroidTest
 
       - name: Run PDF validation and complete Android instrumentation suite
         env:
-          # GitHub-hosted runners may lack KVM; explicitly allow Android Emulator's TCG software CPU mode.
           ANDROID_I_WANT_MY_TCG: "yes"
         if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/open-source-document-engine' || github.ref == 'refs/heads/feature/wps-style-variable-width-pdf-edit' || github.ref == 'refs/heads/fix/direct-page-inline-pdf-text-edit' || github.ref == 'refs/heads/feature/pdfcraft-native-text-engine' || github.ref == 'refs/heads/fix/keep-inline-pdf-editor-focused' || github.ref == 'refs/heads/fix/prevent-native-edit-on-ocr-only-text' || github.ref == 'refs/heads/feat/ocr-scanned-text-replacement' || github.ref == 'refs/heads/feat/adaptive-scanned-pdf-text-replacement' || github.ref == 'refs/heads/fix/tap-to-inline-edit-pdf-text' || github.ref == 'refs/heads/feat/multiword-inline-pdf-text-selection' || startsWith(github.ref, 'refs/heads/test/') || inputs.publish_apk == true }}
         uses: reactivecircus/android-emulator-runner@v2
@@ -120,14 +118,12 @@ jobs:
           target: default
           arch: x86_64
           profile: pixel_2
-          # APKs are prebuilt before emulator startup, so allocate dedicated guest resources.
           cores: 4
           ram-size: 4096M
           heap-size: 1024M
           emulator-boot-timeout: 900
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-          # The emulator action executes script lines separately; delegate to one standalone Bash process.
           script: bash .github/scripts/run-android-instrumentation.sh
 
       - name: Publish APK as a GitHub Release asset
@@ -141,8 +137,6 @@ jobs:
             --title "Habib Advance Editor build ${GITHUB_RUN_NUMBER}" \
             --notes "Verified signed Android APK. Package: com.habib.advanceeditor. Built from commit ${GITHUB_SHA} after unit and Android instrumentation tests passed."
 
-          # GitHub rejects ordinary Git files larger than 100 MB. Retire the previous
-          # root APK only after the replacement has been uploaded successfully as a release asset.
           if git ls-files --error-unmatch Habib_Advance_Editor_Complete.apk >/dev/null 2>&1; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -152,7 +146,7 @@ jobs:
           fi
 
       - name: Upload APK artifact
-        if: ${{ always() && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/wps-style-variable-width-pdf-edit' || github.ref == 'refs/heads/fix/direct-page-inline-pdf-text-edit' || github.ref == 'refs/heads/feature/pdfcraft-native-text-engine' || github.ref == 'refs/heads/fix/keep-inline-pdf-editor-focused' || github.ref == 'refs/heads/fix/prevent-native-edit-on-ocr-only-text' || github.ref == 'refs/heads/feat/ocr-scanned-text-replacement' || github.ref == 'refs/heads/feat/adaptive-scanned-pdf-text-replacement' || github.ref == 'refs/heads/fix/tap-to-inline-edit-pdf-text' || github.ref == 'refs/heads/feat/multiword-inline-pdf-text-selection' || inputs.publish_apk == true) }}
+        if: ${{ always() && hashFiles('app/build/outputs/apk/release/app-release.apk') != '' }}
         uses: actions/upload-artifact@v4
         with:
           name: Habib_Advance_Editor_Complete

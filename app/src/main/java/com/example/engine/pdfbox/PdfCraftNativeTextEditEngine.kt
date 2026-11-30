@@ -23,6 +23,7 @@ import java.io.FileOutputStream
  */
 class PdfCraftNativeTextEditEngine(private val context: Context) {
 
+    /** Test-visible trace for the selected-run style regression. */
     suspend fun replaceText(
         sourceUri: Uri,
         pageIndex: Int,
@@ -78,7 +79,8 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
                     candidates += ParagraphMatch(
                         number = paragraph.optInt("paragraph", index + 1),
                         originalText = paragraphText,
-                        match = matches.singleOrNull()
+                        match = matches.singleOrNull(),
+                        paragraph = paragraph
                     )
                 }
             }
@@ -92,10 +94,19 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
                 }
             }
             val target = candidates.single()
-            val replacementParagraph = target.originalText.replaceRange(target.match!!.range, newText)
-
-            // The layout preview uses the same paragraph rewrite path as Save. The engine may
-            // reflow the paragraph; the page is not covered with an overlay.
+            val selectedRange = target.match!!.range
+            val replacementParagraph = target.originalText.replaceRange(selectedRange, newText)
+            val ranges = selectedRunStyleRanges(
+                sourcePdf = cacheInput,
+                pageIndex = pageIndex,
+                selectedText = oldText,
+                editorText = target.originalText,
+                selectedStart = selectedRange.first,
+                selectedEndExclusive = selectedRange.last + 1,
+                replacementText = newText
+            )
+            // Preview and Apply receive the same explicit style range. This matters when the
+            // selected run starts after a space owned by a differently styled preceding run.
             execute(
                 session,
                 "text_edit_layout",
@@ -104,6 +115,7 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
                     .put("page", pageNumber)
                     .put("paragraph", target.number)
                     .put("text", replacementParagraph)
+                    .put("ranges", ranges)
             )
 
             execute(
@@ -114,6 +126,7 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
                     .put("page", pageNumber)
                     .put("paragraph", target.number)
                     .put("text", replacementParagraph)
+                    .put("ranges", ranges)
             )
 
             execute(
@@ -157,6 +170,85 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
         }
     }
 
+    /**
+     * PdfCraft preserves unchanged source runs automatically. A changed run normally inherits
+     * the character immediately before the edit; when a selection begins after a space in another
+     * style, that default is wrong. Add an explicit range for the replacement when the entire
+     * selection belongs to one supported standard-font run.
+     */
+    private fun selectedRunStyleRanges(
+        sourcePdf: File,
+        pageIndex: Int,
+        selectedText: String,
+        editorText: String,
+        selectedStart: Int,
+        selectedEndExclusive: Int,
+        replacementText: String
+    ): JSONArray {
+        // Paragraph/line summaries expose only a base style. A mixed-style paragraph
+        // therefore cannot identify the selected run. Read the actual source glyphs
+        // from PDFBox and use the font attached to the selected characters.
+        data class Glyph(val text: String, val fontName: String)
+        val glyphs = ArrayList<Glyph>()
+        val stripper = object : com.tom_roush.pdfbox.text.PDFTextStripper() {
+            override fun processTextPosition(position: com.tom_roush.pdfbox.text.TextPosition) {
+                val value = position.unicode ?: ""
+                if (value.isNotEmpty()) glyphs += Glyph(value, position.font.name)
+                super.processTextPosition(position)
+            }
+        }
+        stripper.startPage = pageIndex + 1
+        stripper.endPage = pageIndex + 1
+        com.tom_roush.pdfbox.pdmodel.PDDocument.load(sourcePdf).use { document ->
+            stripper.getText(document)
+        }
+        if (glyphs.isEmpty()) return JSONArray()
+
+        // TextPosition callbacks do not include the synthetic spaces PDFTextStripper
+        // inserts between separate showText operations. Match the selected phrase by
+        // its non-whitespace characters so run boundaries do not shift the glyph offsets.
+        val selectedCharacters = selectedText.filterNot { it.isWhitespace() }
+        if (selectedCharacters.isEmpty()) return JSONArray()
+        val characterGlyphs = glyphs.flatMap { glyph ->
+            glyph.text.filterNot { it.isWhitespace() }.map { character -> character to glyph }
+        }
+        val wanted = selectedCharacters.toList()
+        if (wanted.size > characterGlyphs.size) return JSONArray()
+        val starts = (0..(characterGlyphs.size - wanted.size)).filter { start ->
+            wanted.indices.all { offset -> characterGlyphs[start + offset].first == wanted[offset] }
+        }
+        // Do not guess when the selected phrase appears more than once on the page.
+        if (starts.size != 1) return JSONArray()
+        val selectedGlyphs = characterGlyphs
+            .subList(starts.single(), starts.single() + wanted.size)
+            .map { it.second }
+            .distinct()
+        val sourceFont = selectedGlyphs.first().fontName
+        if (selectedGlyphs.any { it.fontName != sourceFont }) return JSONArray()
+
+        val font = sourceFont.lowercase()
+        val family = when {
+            font.contains("helvetica") || font.contains("arial") -> "helvetica"
+            font.contains("times") -> "times"
+            font.contains("courier") -> "courier"
+            else -> return JSONArray()
+        }
+        val bold = font.contains("bold") || font.contains("black") || font.contains("demi")
+        val italic = font.contains("italic") || font.contains("oblique")
+        val startByte = editorText.substring(0, selectedStart).toByteArray(Charsets.UTF_8).size
+        val endByte = startByte + replacementText.toByteArray(Charsets.UTF_8).size
+        if (startByte >= endByte || selectedEndExclusive <= selectedStart) return JSONArray()
+
+        val result = JSONArray().put(
+            JSONObject()
+                .put("range", JSONArray().put(startByte).put(endByte))
+                .put("font", family)
+                .put("bold", bold)
+                .put("italic", italic)
+        )
+        return result
+    }
+
     private fun execute(session: MobileSession, tool: String, args: JSONObject): JSONObject {
         val raw = session.execute(tool, args.toString())
         return JSONObject(raw)
@@ -183,7 +275,8 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
     private data class ParagraphMatch(
         val number: Int,
         val originalText: String,
-        val match: MatchResult?
+        val match: MatchResult?,
+        val paragraph: JSONObject
     )
 }
 
