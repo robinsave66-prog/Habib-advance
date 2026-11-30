@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class PdfCraftFontNameTest {
+    // Regression coverage for optional BaseFont names in user-supplied PDFs.
 
     @Test
     fun missingFontNameDoesNotAbortTextEditing() {
