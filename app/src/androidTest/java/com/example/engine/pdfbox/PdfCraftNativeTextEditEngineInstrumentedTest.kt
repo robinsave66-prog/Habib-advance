@@ -224,7 +224,14 @@ class PdfCraftNativeTextEditEngineInstrumentedTest {
         val savedSuffix = after.first { it.unicode == "E" }
 
         assertEquals("Prefix must retain regular font", originalPrefix.fontName, savedPrefix.fontName)
-        assertEquals("Replacement must inherit the selected bold run", originalTarget.fontName, inserted.fontName)
+
+        assertEquals(
+            "Replacement must inherit the selected bold run. Engine trace: ${engine.lastStyleDiagnostic}; " +
+                "sourceFonts=${before.map { it.unicode + \":\" + it.fontName }}; " +
+                "savedFonts=${after.map { it.unicode + \":\" + it.fontName }}",
+            originalTarget.fontName,
+            inserted.fontName
+        )
         assertEquals("Suffix must retain italic font", originalSuffix.fontName, savedSuffix.fontName)
         assertEquals(originalTarget.fontSize, inserted.fontSize, 0.01f)
         assertEquals(originalSuffix.fontSize, savedSuffix.fontSize, 0.01f)
