@@ -24,9 +24,6 @@ import java.io.FileOutputStream
 class PdfCraftNativeTextEditEngine(private val context: Context) {
 
     /** Test-visible trace for the selected-run style regression. */
-    internal var lastStyleDiagnostic: String = ""
-        private set
-
     suspend fun replaceText(
         sourceUri: Uri,
         pageIndex: Int,
@@ -42,7 +39,6 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
         require(newText.isNotEmpty()) { "Replacement text cannot be empty." }
 
         val cacheInput = File(context.cacheDir, "pdfcraft-source-${System.nanoTime()}.pdf")
-        lastStyleDiagnostic = ""
         val outputDirectory = File(context.filesDir, "documents").apply { mkdirs() }
         val safeName = File(outputFileName).name.ifBlank { "PdfCraft_Edit.pdf" }
         val output = File(outputDirectory, safeName)
@@ -109,9 +105,6 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
                 selectedEndExclusive = selectedRange.last + 1,
                 replacementText = newText
             )
-            lastStyleDiagnostic = "paragraph=${target.number}; selectedRange=${selectedRange.first}..${selectedRange.last + 1}; " +
-                "replacement=${newText}; submittedRanges=${ranges}"
-
             // Preview and Apply receive the same explicit style range. This matters when the
             // selected run starts after a space owned by a differently styled preceding run.
             execute(
@@ -155,8 +148,6 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
                 "text_paragraphs",
                 JSONObject().put("doc", verificationDocumentId).put("page", pageNumber)
             ).optJSONArray("paragraphs") ?: JSONArray()
-            android.util.Log.i("PdfCraftStyleRange", "verifiedSavedParagraphs=$verified")
-            lastStyleDiagnostic += "; savedParagraphs=$verified"
             val normalizedExpected = normalize(newText)
             val savedText = buildString {
                 for (index in 0 until verified.length()) {
@@ -233,11 +224,6 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
             .map { it.second }
             .distinct()
         val sourceFont = selectedGlyphs.first().fontName
-        android.util.Log.i(
-            "PdfCraftStyleRange",
-            "selectedText=$selectedText editorText=$editorText selectedStart=$selectedStart selectedEnd=$selectedEndExclusive " +
-                "glyphFonts=${selectedGlyphs.map { it.fontName }.distinct()} sourceFont=$sourceFont"
-        )
         if (selectedGlyphs.any { it.fontName != sourceFont }) return JSONArray()
 
         val font = sourceFont.lowercase()
@@ -260,7 +246,6 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
                 .put("bold", bold)
                 .put("italic", italic)
         )
-        android.util.Log.i("PdfCraftStyleRange", "computedRange=$result")
         return result
     }
 
