@@ -2,7 +2,7 @@ name: Build Signed Android Release
 
 on:
   push:
-    branches: [main, test/pdf-text-selection-by-page-position, feature/open-source-document-engine, feature/wps-style-variable-width-pdf-edit, fix/direct-page-inline-pdf-text-edit, feature/pdfcraft-native-text-engine, fix/keep-inline-pdf-editor-focused, fix/prevent-native-edit-on-ocr-only-text, feat/ocr-scanned-text-replacement, feat/adaptive-scanned-pdf-text-replacement, fix/tap-to-inline-edit-pdf-text, feat/multiword-inline-pdf-text-selection, 'test/**']
+    branches: [main, test/pdf-text-selection-by-page-position, feature/open-source-document-engine, feature/wps-style-variable-width-pdf-edit, fix/direct-page-inline-pdf-text-edit, feature/pdfcraft-native-text-engine, fix/keep-inline-pdf-editor-focused, fix/prevent-native-edit-on-ocr-only-text, feat/ocr-scanned-text-replacement, feat/adaptive-scanned-pdf-text-replacement, fix/tap-to-inline-edit-pdf-text, feat/multiword-inline-pdf-text-selection, 'test/**', fix/pdf-text-style-size-and-delete]
     paths:
       - 'app/**'
       - 'gradle/**'
