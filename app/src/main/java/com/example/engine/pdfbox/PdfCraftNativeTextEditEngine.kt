@@ -101,10 +101,27 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
 
             // Resolve repeated words by the tapped page position. PdfCraft returns paragraph
             // rects in displayed-page points with a top-left origin, matching selection bounds.
-            val candidates = if (selectionBounds != null) {
+            val locatedCandidates = if (selectionBounds != null) {
                 textCandidates.filter { paragraphContainsSelection(it.paragraph, selectionBounds) }
             } else {
                 textCandidates
+            }
+            val candidates = if (selectionBounds != null) {
+                locatedCandidates.map { candidate ->
+                    if (candidate.match != null) candidate else candidate.copy(
+                        match = matchOccurrenceAtPosition(
+                            sourcePdf = cacheInput,
+                            pageIndex = pageIndex,
+                            selectedText = oldText,
+                            paragraph = candidate.paragraph,
+                            paragraphText = candidate.originalText,
+                            matches = needle.findAll(candidate.originalText).toList(),
+                            selection = selectionBounds
+                        )
+                    )
+                }
+            } else {
+                locatedCandidates
             }
 
             require(candidates.size == 1 && candidates.single().match != null) {
@@ -278,6 +295,70 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
                 .put("italic", italic)
         )
         return result
+    }
+
+    /**
+     * When the same single word occurs more than once inside one paragraph, map the tapped
+     * rectangle to the matching glyph occurrence, then use that occurrence's text range.
+     */
+    private fun matchOccurrenceAtPosition(
+        sourcePdf: File,
+        pageIndex: Int,
+        selectedText: String,
+        paragraph: JSONObject,
+        paragraphText: String,
+        matches: List<MatchResult>,
+        selection: RectF
+    ): MatchResult? {
+        if (matches.size < 2 || selectedText.any { it.isWhitespace() }) return null
+        val rect = paragraph.optJSONArray("rect") ?: return null
+        if (rect.length() < 4) return null
+        val paragraphRect = RectF(
+            rect.optDouble(0).toFloat(),
+            rect.optDouble(1).toFloat(),
+            rect.optDouble(2).toFloat(),
+            rect.optDouble(3).toFloat()
+        )
+        data class Glyph(val char: Char, val x: Float, val top: Float, val right: Float, val bottom: Float)
+        val glyphs = ArrayList<Glyph>()
+        val stripper = object : com.tom_roush.pdfbox.text.PDFTextStripper() {
+            override fun processTextPosition(position: com.tom_roush.pdfbox.text.TextPosition) {
+                val value = position.unicode.orEmpty()
+                value.forEach { character ->
+                    glyphs += Glyph(
+                        character,
+                        position.xDirAdj,
+                        position.yDirAdj - position.heightDir,
+                        position.xDirAdj + position.widthDirAdj,
+                        position.yDirAdj
+                    )
+                }
+                super.processTextPosition(position)
+            }
+        }
+        stripper.startPage = pageIndex + 1
+        stripper.endPage = pageIndex + 1
+        com.tom_roush.pdfbox.pdmodel.PDDocument.load(sourcePdf).use { stripper.getText(it) }
+
+        val wanted = selectedText.toList()
+        if (wanted.isEmpty() || wanted.size > glyphs.size) return null
+        val occurrences = (0..(glyphs.size - wanted.size)).mapNotNull { start ->
+            if (!wanted.indices.all { glyphs[start + it].char == wanted[it] }) return@mapNotNull null
+            val run = glyphs.subList(start, start + wanted.size)
+            val bounds = RectF(
+                run.minOf { it.x },
+                run.minOf { it.top },
+                run.maxOf { it.right },
+                run.maxOf { it.bottom }
+            )
+            if (!RectF.intersects(paragraphRect, bounds)) return@mapNotNull null
+            bounds
+        }.sortedWith(compareBy<RectF> { it.top }.thenBy { it.left })
+
+        val selectedIndex = occurrences.indexOfFirst { RectF.intersects(it, selection) ||
+            it.contains(selection.centerX(), selection.centerY()) }
+        if (selectedIndex !in matches.indices) return null
+        return matches[selectedIndex]
     }
 
     private fun paragraphContainsSelection(paragraph: JSONObject, selection: RectF): Boolean {
