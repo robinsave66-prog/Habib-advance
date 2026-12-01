@@ -373,6 +373,25 @@ class PdfCraftNativeTextEditEngineInstrumentedTest {
         }
     }
 
+    @Test
+    fun repeatedWordInsideOneParagraphEditsOnlyTheTappedOccurrence() = runBlocking {
+        val source = createPdf("Repeat and Repeat")
+        val tappedBounds = findOccurrenceBounds(source, "Repeat", occurrence = 1)
+        val output = engine.replaceText(
+            sourceUri = Uri.fromFile(source),
+            pageIndex = 0,
+            oldText = "Repeat",
+            newText = "Changed",
+            outputFileName = "pdfcraft-repeated-word-same-paragraph-test.pdf",
+            selectionBounds = tappedBounds
+        )
+        PDDocument.load(output).use { edited ->
+            val extracted = PDFTextStripper().getText(edited)
+            assertTrue("The first identical word must remain", extracted.contains("Repeat and Changed"))
+            assertFalse("The second occurrence must be replaced", extracted.contains("Repeat and Repeat"))
+        }
+    }
+
     private fun findOccurrenceBounds(file: File, word: String, occurrence: Int): RectF {
         val glyphs = mutableListOf<Pair<Char, TextPosition>>()
         PDDocument.load(file).use { document ->
