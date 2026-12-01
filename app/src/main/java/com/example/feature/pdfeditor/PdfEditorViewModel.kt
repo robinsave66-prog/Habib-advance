@@ -415,8 +415,10 @@ class PdfEditorViewModel(
             onComplete(false, message)
             return
         }
-        if (newText.isBlank()) {
-            val message = "Enter replacement text."
+        // Empty text is an intentional delete operation for selected native PDF text.
+        // Scanned/OCR content is image-backed and must use the redaction tool to remove it.
+        if (newText.isEmpty() && isOcrSelection) {
+            val message = "For scanned text, enter a replacement or use the redaction tool to remove it."
             _status.value = EditorUiStatus.Error(message)
             onComplete(false, message)
             return
