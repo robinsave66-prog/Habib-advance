@@ -1,6 +1,7 @@
 package com.example.engine.pdfbox
 
 import android.content.Context
+import android.graphics.RectF
 import android.net.Uri
 import android.os.Build
 import io.github.artcraftandroid.pdfcraft.core.MobileSession
@@ -33,7 +34,8 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
         pageIndex: Int,
         oldText: String,
         newText: String,
-        outputFileName: String
+        outputFileName: String,
+        selectionBounds: RectF? = null
     ): File = withContext(Dispatchers.IO) {
         check(Build.VERSION.SDK_INT >= 29) {
             "The advanced PDF editing engine requires Android 10 or later."
@@ -80,7 +82,7 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
                 ?: throw IllegalArgumentException("The PDF engine could not identify editable paragraphs on this page.")
 
             val needle = whitespaceTolerantPattern(oldText)
-            val candidates = ArrayList<ParagraphMatch>()
+            val textCandidates = ArrayList<ParagraphMatch>()
             for (index in 0 until paragraphs.length()) {
                 val paragraph = paragraphs.optJSONObject(index) ?: continue
                 val paragraphText = paragraph.optString("editor_text")
@@ -88,7 +90,7 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
                 if (paragraphText.isBlank()) continue
                 val matches = needle.findAll(paragraphText).toList()
                 if (matches.isNotEmpty()) {
-                    candidates += ParagraphMatch(
+                    textCandidates += ParagraphMatch(
                         number = paragraph.optInt("paragraph", index + 1),
                         originalText = paragraphText,
                         match = matches.singleOrNull(),
@@ -97,12 +99,22 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
                 }
             }
 
+            // Resolve repeated words by the tapped page position. PdfCraft returns paragraph
+            // rects in displayed-page points with a top-left origin, matching selection bounds.
+            val candidates = if (selectionBounds != null) {
+                textCandidates.filter { paragraphContainsSelection(it.paragraph, selectionBounds) }
+            } else {
+                textCandidates
+            }
+
             require(candidates.size == 1 && candidates.single().match != null) {
                 when {
+                    candidates.isEmpty() && selectionBounds != null ->
+                        "The tapped text position could not be matched to an editable PDF paragraph. Tap the text again."
                     candidates.isEmpty() ->
                         "The selected words could not be matched to one editable PDF paragraph. Try selecting the text again."
                     else ->
-                        "The selected words are ambiguous across this page. Select a shorter, unique phrase."
+                        "More than one text region overlaps the selection. Select the text again more precisely."
                 }
             }
             val target = candidates.single()
@@ -266,6 +278,20 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
                 .put("italic", italic)
         )
         return result
+    }
+
+    private fun paragraphContainsSelection(paragraph: JSONObject, selection: RectF): Boolean {
+        val rect = paragraph.optJSONArray("rect") ?: return false
+        if (rect.length() < 4) return false
+        val left = rect.optDouble(0, Double.NaN).toFloat()
+        val top = rect.optDouble(1, Double.NaN).toFloat()
+        val right = rect.optDouble(2, Double.NaN).toFloat()
+        val bottom = rect.optDouble(3, Double.NaN).toFloat()
+        if (!left.isFinite() || !top.isFinite() || !right.isFinite() || !bottom.isFinite()) return false
+        if (right <= left || bottom <= top) return false
+        val expanded = RectF(left - 3f, top - 3f, right + 3f, bottom + 3f)
+        return expanded.contains(selection.centerX(), selection.centerY()) ||
+            RectF.intersects(expanded, selection)
     }
 
     private fun execute(session: MobileSession, tool: String, args: JSONObject): JSONObject {
