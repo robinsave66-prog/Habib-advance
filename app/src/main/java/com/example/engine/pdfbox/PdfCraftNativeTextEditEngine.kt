@@ -43,6 +43,7 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
         require(pageIndex >= 0) { "Page index cannot be negative." }
         require(oldText.isNotBlank()) { "Select some existing PDF text first." }
         // Empty replacement is a true delete; PdfCraft removes selected glyphs without painting a cover.
+        // This preserves the page's original background and avoids visible black cover blocks.
 
         val cacheInput = File(context.cacheDir, "pdfcraft-source-${System.nanoTime()}.pdf")
         val outputDirectory = File(context.filesDir, "documents").apply { mkdirs() }
