@@ -200,12 +200,12 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
                 }
             }
             val normalizedSaved = normalize(savedText)
-            val verified = if (normalizedExpected.isEmpty()) {
+            val verificationPassed = if (normalizedExpected.isEmpty()) {
                 !normalizedSaved.contains(normalize(target.originalText))
             } else {
                 normalizedSaved.contains(normalizedExpected)
             }
-            check(verified) {
+            check(verificationPassed) {
                 "The edited PDF was saved but the replacement paragraph could not be verified after reopening."
             }
 
