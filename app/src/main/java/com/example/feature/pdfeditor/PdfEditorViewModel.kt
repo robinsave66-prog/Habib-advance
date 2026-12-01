@@ -429,6 +429,12 @@ class PdfEditorViewModel(
             return
         }
         val page = _currentPage.value
+        val selectionBounds = RectF(
+            words.minOf { it.bounds.left },
+            words.minOf { it.bounds.top },
+            words.maxOf { it.bounds.right },
+            words.maxOf { it.bounds.bottom }
+        )
         val oldText = words.joinToString(" ") { it.text }.trim()
         if (oldText.isBlank()) {
             val message = "No readable PDF text was selected."
@@ -494,7 +500,8 @@ class PdfEditorViewModel(
                         pageIndex = page,
                         oldText = oldText,
                         newText = newText,
-                        outputFileName = "Native_Text_Edit_${System.currentTimeMillis()}.pdf"
+                        outputFileName = "Native_Text_Edit_${System.currentTimeMillis()}.pdf",
+                        selectionBounds = selectionBounds
                     )
                 }
                 val editedUri = FileProvider.getUriForFile(

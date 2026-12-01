@@ -1,6 +1,7 @@
 package com.example.engine.pdfbox
 
 import android.content.Context
+import android.graphics.RectF
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
@@ -332,6 +333,87 @@ class PdfCraftNativeTextEditEngineInstrumentedTest {
         PDDocument.load(second).use { pdf ->
             assertTrue(PDFTextStripper().getText(pdf).contains("second replacement"))
         }
+    }
+
+    // Regression: duplicate text on one page must be resolved by the tapped geometry.
+    @Test
+    fun repeatedWordOnDifferentParagraphsEditsOnlyTheTappedOccurrence() = runBlocking {
+        val source = File(context.cacheDir, "pdfcraft-repeated-word-source-${System.nanoTime()}.pdf")
+        PDDocument().use { document ->
+            val page = PDPage(PDRectangle(420f, 600f))
+            document.addPage(page)
+            PDPageContentStream(document, page).use { stream ->
+                stream.beginText()
+                stream.setFont(PDType1Font.HELVETICA, 14f)
+                stream.newLineAtOffset(48f, 520f)
+                stream.showText("Repeat")
+                stream.endText()
+                stream.beginText()
+                stream.setFont(PDType1Font.HELVETICA, 14f)
+                stream.newLineAtOffset(48f, 300f)
+                stream.showText("Repeat")
+                stream.endText()
+            }
+            document.save(source)
+        }
+
+        val tappedBounds = findOccurrenceBounds(source, "Repeat", occurrence = 1)
+        val output = engine.replaceText(
+            sourceUri = Uri.fromFile(source),
+            pageIndex = 0,
+            oldText = "Repeat",
+            newText = "Changed",
+            outputFileName = "pdfcraft-repeated-word-position-test.pdf",
+            selectionBounds = tappedBounds
+        )
+        PDDocument.load(output).use { edited ->
+            val extracted = PDFTextStripper().getText(edited)
+            assertEquals("Only one replacement should be present", 1, extracted.split("Changed").size - 1)
+            assertEquals("Only the untapped original occurrence should remain", 1, extracted.split("Repeat").size - 1)
+        }
+    }
+
+    @Test
+    fun repeatedWordInsideOneParagraphEditsOnlyTheTappedOccurrence() = runBlocking {
+        val source = createPdf("Repeat and Repeat")
+        val tappedBounds = findOccurrenceBounds(source, "Repeat", occurrence = 1)
+        val output = engine.replaceText(
+            sourceUri = Uri.fromFile(source),
+            pageIndex = 0,
+            oldText = "Repeat",
+            newText = "Changed",
+            outputFileName = "pdfcraft-repeated-word-same-paragraph-test.pdf",
+            selectionBounds = tappedBounds
+        )
+        PDDocument.load(output).use { edited ->
+            val extracted = PDFTextStripper().getText(edited)
+            assertTrue("The first identical word must remain", extracted.contains("Repeat and Changed"))
+            assertFalse("The second occurrence must be replaced", extracted.contains("Repeat and Repeat"))
+        }
+    }
+
+    private fun findOccurrenceBounds(file: File, word: String, occurrence: Int): RectF {
+        val glyphs = mutableListOf<Pair<Char, TextPosition>>()
+        PDDocument.load(file).use { document ->
+            val stripper = object : PDFTextStripper() {
+                override fun processTextPosition(text: TextPosition) {
+                    text.unicode.orEmpty().forEach { glyphs += it to text }
+                    super.processTextPosition(text)
+                }
+            }
+            stripper.getText(document)
+        }
+        val starts = (0..glyphs.size - word.length).filter { start ->
+            (0 until word.length).all { offset -> glyphs[start + offset].first == word[offset] }
+        }
+        val start = starts[occurrence]
+        val selected = glyphs.subList(start, start + word.length).map { it.second }
+        return RectF(
+            selected.minOf { it.xDirAdj },
+            selected.minOf { it.yDirAdj - it.heightDir },
+            selected.maxOf { it.xDirAdj + it.widthDirAdj },
+            selected.maxOf { it.yDirAdj }
+        )
     }
 
     private fun countRedTextPixels(file: File): Int {

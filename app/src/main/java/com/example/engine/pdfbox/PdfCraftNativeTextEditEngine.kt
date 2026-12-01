@@ -1,6 +1,7 @@
 package com.example.engine.pdfbox
 
 import android.content.Context
+import android.graphics.RectF
 import android.net.Uri
 import android.os.Build
 import io.github.artcraftandroid.pdfcraft.core.MobileSession
@@ -33,7 +34,8 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
         pageIndex: Int,
         oldText: String,
         newText: String,
-        outputFileName: String
+        outputFileName: String,
+        selectionBounds: RectF? = null
     ): File = withContext(Dispatchers.IO) {
         check(Build.VERSION.SDK_INT >= 29) {
             "The advanced PDF editing engine requires Android 10 or later."
@@ -80,7 +82,7 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
                 ?: throw IllegalArgumentException("The PDF engine could not identify editable paragraphs on this page.")
 
             val needle = whitespaceTolerantPattern(oldText)
-            val candidates = ArrayList<ParagraphMatch>()
+            val textCandidates = ArrayList<ParagraphMatch>()
             for (index in 0 until paragraphs.length()) {
                 val paragraph = paragraphs.optJSONObject(index) ?: continue
                 val paragraphText = paragraph.optString("editor_text")
@@ -88,7 +90,7 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
                 if (paragraphText.isBlank()) continue
                 val matches = needle.findAll(paragraphText).toList()
                 if (matches.isNotEmpty()) {
-                    candidates += ParagraphMatch(
+                    textCandidates += ParagraphMatch(
                         number = paragraph.optInt("paragraph", index + 1),
                         originalText = paragraphText,
                         match = matches.singleOrNull(),
@@ -97,12 +99,39 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
                 }
             }
 
+            // Resolve repeated words by the tapped page position. PdfCraft returns paragraph
+            // rects in displayed-page points with a top-left origin, matching selection bounds.
+            val locatedCandidates = if (selectionBounds != null) {
+                textCandidates.filter { paragraphContainsSelection(it.paragraph, selectionBounds) }
+            } else {
+                textCandidates
+            }
+            val candidates = if (selectionBounds != null) {
+                locatedCandidates.map { candidate ->
+                    if (candidate.match != null) candidate else candidate.copy(
+                        match = matchOccurrenceAtPosition(
+                            sourcePdf = cacheInput,
+                            pageIndex = pageIndex,
+                            selectedText = oldText,
+                            paragraph = candidate.paragraph,
+                            paragraphText = candidate.originalText,
+                            matches = needle.findAll(candidate.originalText).toList(),
+                            selection = selectionBounds
+                        )
+                    )
+                }
+            } else {
+                locatedCandidates
+            }
+
             require(candidates.size == 1 && candidates.single().match != null) {
                 when {
+                    candidates.isEmpty() && selectionBounds != null ->
+                        "The tapped text position could not be matched to an editable PDF paragraph. Tap the text again."
                     candidates.isEmpty() ->
                         "The selected words could not be matched to one editable PDF paragraph. Try selecting the text again."
                     else ->
-                        "The selected words are ambiguous across this page. Select a shorter, unique phrase."
+                        "More than one text region overlaps the selection. Select the text again more precisely."
                 }
             }
             val target = candidates.single()
@@ -268,6 +297,84 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
         return result
     }
 
+    /**
+     * When the same single word occurs more than once inside one paragraph, map the tapped
+     * rectangle to the matching glyph occurrence, then use that occurrence's text range.
+     */
+    private fun matchOccurrenceAtPosition(
+        sourcePdf: File,
+        pageIndex: Int,
+        selectedText: String,
+        paragraph: JSONObject,
+        paragraphText: String,
+        matches: List<MatchResult>,
+        selection: RectF
+    ): MatchResult? {
+        if (matches.size < 2 || selectedText.any { it.isWhitespace() }) return null
+        val rect = paragraph.optJSONArray("rect") ?: return null
+        if (rect.length() < 4) return null
+        val paragraphRect = RectF(
+            rect.optDouble(0).toFloat(),
+            rect.optDouble(1).toFloat(),
+            rect.optDouble(2).toFloat(),
+            rect.optDouble(3).toFloat()
+        )
+        data class Glyph(val char: Char, val x: Float, val top: Float, val right: Float, val bottom: Float)
+        val glyphs = ArrayList<Glyph>()
+        val stripper = object : com.tom_roush.pdfbox.text.PDFTextStripper() {
+            override fun processTextPosition(position: com.tom_roush.pdfbox.text.TextPosition) {
+                val value = position.unicode.orEmpty()
+                value.forEach { character ->
+                    glyphs += Glyph(
+                        character,
+                        position.xDirAdj,
+                        position.yDirAdj - position.heightDir,
+                        position.xDirAdj + position.widthDirAdj,
+                        position.yDirAdj
+                    )
+                }
+                super.processTextPosition(position)
+            }
+        }
+        stripper.startPage = pageIndex + 1
+        stripper.endPage = pageIndex + 1
+        com.tom_roush.pdfbox.pdmodel.PDDocument.load(sourcePdf).use { stripper.getText(it) }
+
+        val wanted = selectedText.toList()
+        if (wanted.isEmpty() || wanted.size > glyphs.size) return null
+        val occurrences = (0..(glyphs.size - wanted.size)).mapNotNull { start ->
+            if (!wanted.indices.all { glyphs[start + it].char == wanted[it] }) return@mapNotNull null
+            val run = glyphs.subList(start, start + wanted.size)
+            val bounds = RectF(
+                run.minOf { it.x },
+                run.minOf { it.top },
+                run.maxOf { it.right },
+                run.maxOf { it.bottom }
+            )
+            if (!RectF.intersects(paragraphRect, bounds)) return@mapNotNull null
+            bounds
+        }.sortedWith(compareBy<RectF> { it.top }.thenBy { it.left })
+
+        val selectedIndex = occurrences.indexOfFirst { RectF.intersects(it, selection) ||
+            it.contains(selection.centerX(), selection.centerY()) }
+        if (selectedIndex !in matches.indices) return null
+        return matches[selectedIndex]
+    }
+
+    private fun paragraphContainsSelection(paragraph: JSONObject, selection: RectF): Boolean {
+        val rect = paragraph.optJSONArray("rect") ?: return false
+        if (rect.length() < 4) return false
+        val left = rect.optDouble(0, Double.NaN).toFloat()
+        val top = rect.optDouble(1, Double.NaN).toFloat()
+        val right = rect.optDouble(2, Double.NaN).toFloat()
+        val bottom = rect.optDouble(3, Double.NaN).toFloat()
+        if (!left.isFinite() || !top.isFinite() || !right.isFinite() || !bottom.isFinite()) return false
+        if (right <= left || bottom <= top) return false
+        val expanded = RectF(left - 3f, top - 3f, right + 3f, bottom + 3f)
+        return expanded.contains(selection.centerX(), selection.centerY()) ||
+            RectF.intersects(expanded, selection)
+    }
+
     private fun execute(session: MobileSession, tool: String, args: JSONObject): JSONObject {
         val raw = session.execute(tool, args.toString())
         return JSONObject(raw)
@@ -309,10 +416,11 @@ class PdfTextEditEngine(context: Context) {
         pageIndex: Int,
         oldText: String,
         newText: String,
-        outputFileName: String
+        outputFileName: String,
+        selectionBounds: RectF? = null
     ): File {
         return if (Build.VERSION.SDK_INT >= 29) {
-            pdfCraft.replaceText(sourceUri, pageIndex, oldText, newText, outputFileName)
+            pdfCraft.replaceText(sourceUri, pageIndex, oldText, newText, outputFileName, selectionBounds)
         } else {
             pdfBoxFallback.replaceText(sourceUri, pageIndex, oldText, newText, outputFileName)
         }
