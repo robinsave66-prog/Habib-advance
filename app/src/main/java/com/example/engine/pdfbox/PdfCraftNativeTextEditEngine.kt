@@ -335,10 +335,11 @@ class PdfTextEditEngine(context: Context) {
         pageIndex: Int,
         oldText: String,
         newText: String,
-        outputFileName: String
+        outputFileName: String,
+        selectionBounds: RectF? = null
     ): File {
         return if (Build.VERSION.SDK_INT >= 29) {
-            pdfCraft.replaceText(sourceUri, pageIndex, oldText, newText, outputFileName)
+            pdfCraft.replaceText(sourceUri, pageIndex, oldText, newText, outputFileName, selectionBounds)
         } else {
             pdfBoxFallback.replaceText(sourceUri, pageIndex, oldText, newText, outputFileName)
         }
