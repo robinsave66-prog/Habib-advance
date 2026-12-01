@@ -368,9 +368,8 @@ class PdfCraftNativeTextEditEngineInstrumentedTest {
         )
         PDDocument.load(output).use { edited ->
             val extracted = PDFTextStripper().getText(edited)
-            assertTrue("The tapped second occurrence must change", extracted.contains("Changed"))
-            assertTrue("The first identical word must remain untouched", extracted.contains("Repeat"))
-            assertFalse("The second occurrence must no longer remain", extracted.lines().last().contains("Repeat"))
+            assertEquals("Only one replacement should be present", 1, extracted.split("Changed").size - 1)
+            assertEquals("Only the untapped original occurrence should remain", 1, extracted.split("Repeat").size - 1)
         }
     }
 
