@@ -335,6 +335,7 @@ class PdfCraftNativeTextEditEngineInstrumentedTest {
         }
     }
 
+    // Regression: duplicate text on one page must be resolved by the tapped geometry.
     @Test
     fun repeatedWordOnDifferentParagraphsEditsOnlyTheTappedOccurrence() = runBlocking {
         val source = File(context.cacheDir, "pdfcraft-repeated-word-source-${System.nanoTime()}.pdf")
