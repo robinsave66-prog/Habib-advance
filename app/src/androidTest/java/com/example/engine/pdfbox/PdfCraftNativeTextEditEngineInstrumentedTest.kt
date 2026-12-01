@@ -1,6 +1,7 @@
 package com.example.engine.pdfbox
 
 import android.content.Context
+import android.graphics.RectF
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
@@ -332,6 +333,68 @@ class PdfCraftNativeTextEditEngineInstrumentedTest {
         PDDocument.load(second).use { pdf ->
             assertTrue(PDFTextStripper().getText(pdf).contains("second replacement"))
         }
+    }
+
+    @Test
+    fun repeatedWordOnDifferentParagraphsEditsOnlyTheTappedOccurrence() = runBlocking {
+        val source = File(context.cacheDir, "pdfcraft-repeated-word-source-${System.nanoTime()}.pdf")
+        PDDocument().use { document ->
+            val page = PDPage(PDRectangle(420f, 600f))
+            document.addPage(page)
+            PDPageContentStream(document, page).use { stream ->
+                stream.beginText()
+                stream.setFont(PDType1Font.HELVETICA, 14f)
+                stream.newLineAtOffset(48f, 520f)
+                stream.showText("Repeat")
+                stream.endText()
+                stream.beginText()
+                stream.setFont(PDType1Font.HELVETICA, 14f)
+                stream.newLineAtOffset(48f, 300f)
+                stream.showText("Repeat")
+                stream.endText()
+            }
+            document.save(source)
+        }
+
+        val tappedBounds = findOccurrenceBounds(source, "Repeat", occurrence = 1)
+        val output = engine.replaceText(
+            sourceUri = Uri.fromFile(source),
+            pageIndex = 0,
+            oldText = "Repeat",
+            newText = "Changed",
+            outputFileName = "pdfcraft-repeated-word-position-test.pdf",
+            selectionBounds = tappedBounds
+        )
+        PDDocument.load(output).use { edited ->
+            val extracted = PDFTextStripper().getText(edited)
+            assertTrue("The tapped second occurrence must change", extracted.contains("Changed"))
+            assertTrue("The first identical word must remain untouched", extracted.contains("Repeat"))
+            assertFalse("The second occurrence must no longer remain", extracted.lines().last().contains("Repeat"))
+        }
+    }
+
+    private fun findOccurrenceBounds(file: File, word: String, occurrence: Int): RectF {
+        val glyphs = mutableListOf<Pair<Char, TextPosition>>()
+        PDDocument.load(file).use { document ->
+            val stripper = object : PDFTextStripper() {
+                override fun processTextPosition(text: TextPosition) {
+                    text.unicode.orEmpty().forEach { glyphs += it to text }
+                    super.processTextPosition(text)
+                }
+            }
+            stripper.getText(document)
+        }
+        val starts = (0..glyphs.size - word.length).filter { start ->
+            (0 until word.length).all { offset -> glyphs[start + offset].first == word[offset] }
+        }
+        val start = starts[occurrence]
+        val selected = glyphs.subList(start, start + word.length).map { it.second }
+        return RectF(
+            selected.minOf { it.xDirAdj },
+            selected.minOf { it.yDirAdj - it.heightDir },
+            selected.maxOf { it.xDirAdj + it.widthDirAdj },
+            selected.maxOf { it.yDirAdj }
+        )
     }
 
     private fun countRedTextPixels(file: File): Int {
