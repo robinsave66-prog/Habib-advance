@@ -11,6 +11,10 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 
+/** Safely reads optional font names from malformed or incomplete PDF font dictionaries. */
+internal fun safePdfFontName(readName: () -> String?): String =
+    runCatching(readName).getOrNull().orEmpty()
+
 /**
  * Paragraph-level native PDF editing backed by PdfCraft's Rust engine.
  *
@@ -40,9 +44,17 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
 
         val cacheInput = File(context.cacheDir, "pdfcraft-source-${System.nanoTime()}.pdf")
         val outputDirectory = File(context.filesDir, "documents").apply { mkdirs() }
-        val safeName = File(outputFileName).name.ifBlank { "PdfCraft_Edit.pdf" }
-        val output = File(outputDirectory, safeName)
-        output.delete()
+        val safeName = File(outputFileName).name
+            .replace(Regex("[^A-Za-z0-9._-]+"), "_")
+            .removeSuffix(".pdf")
+            .ifBlank { "PdfCraft_Edit" }
+        // Never delete an earlier user export when the same suggested filename is reused.
+        var output = File(outputDirectory, "$safeName.pdf")
+        var suffix = 1
+        while (output.exists()) {
+            output = File(outputDirectory, "$safeName($suffix).pdf")
+            suffix++
+        }
 
         val session = MobileSession()
         var sourceDocumentId: Long? = null
@@ -193,7 +205,14 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
         val stripper = object : com.tom_roush.pdfbox.text.PDFTextStripper() {
             override fun processTextPosition(position: com.tom_roush.pdfbox.text.TextPosition) {
                 val value = position.unicode ?: ""
-                if (value.isNotEmpty()) glyphs += Glyph(value, position.font.name)
+                if (value.isNotEmpty()) {
+                    // Some real-world PDFs contain font dictionaries without a BaseFont name.
+                    // PDFBox then returns null from getName(); Kotlin's non-null interop used
+                    // to throw before the replacement could be saved. An unnamed font simply
+                    // has no safe standard-family override, so let PdfCraft retain its fallback.
+                    val fontName = safePdfFontName { position.font.name }
+                    glyphs += Glyph(value, fontName)
+                }
                 super.processTextPosition(position)
             }
         }

@@ -303,6 +303,37 @@ class PdfCraftNativeTextEditEngineInstrumentedTest {
         )
     }
 
+    @Test
+    fun repeatedExportsDoNotOverwriteAnEarlierEditedPdf() = runBlocking {
+        val source = createPdf("Start original phrase End")
+        val first = engine.replaceText(
+            sourceUri = Uri.fromFile(source),
+            pageIndex = 0,
+            oldText = "original phrase",
+            newText = "first replacement",
+            outputFileName = "same-export-name.pdf"
+        )
+        val firstBytes = first.readBytes()
+
+        val second = engine.replaceText(
+            sourceUri = Uri.fromFile(source),
+            pageIndex = 0,
+            oldText = "original phrase",
+            newText = "second replacement",
+            outputFileName = "same-export-name.pdf"
+        )
+
+        assertTrue("Repeated export must receive a distinct file", first.canonicalPath != second.canonicalPath)
+        assertTrue("The first export must remain present", first.isFile)
+        assertTrue("The first export must remain unchanged", first.readBytes().contentEquals(firstBytes))
+        PDDocument.load(first).use { pdf ->
+            assertTrue(PDFTextStripper().getText(pdf).contains("first replacement"))
+        }
+        PDDocument.load(second).use { pdf ->
+            assertTrue(PDFTextStripper().getText(pdf).contains("second replacement"))
+        }
+    }
+
     private fun countRedTextPixels(file: File): Int {
         val descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
         descriptor.use { pfd ->

@@ -877,13 +877,20 @@ fun PdfEditorScreen(
                                             inlineEditingElement.x + inlineEditingElement.width,
                                             inlineEditingElement.y + inlineEditingElement.height
                                         )
-                                        val editorX = with(density) { (editBounds.left * pxPerPt).toDp() }
-                                            .coerceIn(0.dp, (fittedWidthDp - 120.dp).coerceAtLeast(0.dp))
-                                        val editorY = with(density) { (editBounds.top * pxPerPt).toDp() }
-                                            .coerceIn(0.dp, (fittedHeightDp - 42.dp).coerceAtLeast(0.dp))
-                                        val editorWidth = with(density) {
+                                        // Keep the inline editor wide enough for both action labels.
+                                        // The previous selection-width sizing could squeeze "Save"
+                                        // into two lines on narrow selections and high zoom levels.
+                                        val measuredEditorWidth = with(density) {
                                             ((editBounds.right - editBounds.left) * pxPerPt).toDp()
-                                        }.coerceIn(120.dp, (fittedWidthDp - editorX).coerceAtLeast(120.dp))
+                                        }
+                                        val editorWidth = minOf(
+                                            fittedWidthDp,
+                                            maxOf(220.dp, measuredEditorWidth)
+                                        ).coerceAtLeast(120.dp)
+                                        val editorX = with(density) { (editBounds.left * pxPerPt).toDp() }
+                                            .coerceIn(0.dp, (fittedWidthDp - editorWidth).coerceAtLeast(0.dp))
+                                        val editorY = with(density) { (editBounds.top * pxPerPt).toDp() }
+                                            .coerceIn(0.dp, (fittedHeightDp - 56.dp).coerceAtLeast(0.dp))
                                         Column(
                                             modifier = Modifier
                                                 .offset(x = editorX, y = editorY)
@@ -908,26 +915,28 @@ fun PdfEditorScreen(
                                                     .focusRequester(inlineTextFocusRequester)
                                                     .testTag("pdf_inline_text_input")
                                             )
+                                            inlineEditError?.let { message ->
+                                                Text(
+                                                    message,
+                                                    color = MaterialTheme.colorScheme.error,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    maxLines = 2
+                                                )
+                                            }
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = Arrangement.End,
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                inlineEditError?.let { message ->
-                                                    Text(
-                                                        message,
-                                                        color = MaterialTheme.colorScheme.error,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        maxLines = 1
-                                                    )
-                                                }
                                                 TextButton(
                                                     onClick = {
                                                         inlineEditingText = false
                                                         editingElementId = null
                                                         inlineEditError = null
-                                                    }
-                                                ) { Text("Cancel") }
+                                                    },
+                                                    modifier = Modifier.width(72.dp),
+                                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
+                                                ) { Text("Cancel", maxLines = 1, softWrap = false) }
                                                 TextButton(
                                                     onClick = {
                                                         inlineEditError = null
@@ -964,8 +973,9 @@ fun PdfEditorScreen(
                                                         }
                                                     },
                                                     enabled = textInput.isNotBlank() && status !is EditorUiStatus.Exporting,
-                                                    modifier = Modifier.testTag("pdf_inline_text_save")
-                                                ) { Text(if (status is EditorUiStatus.Exporting) "Saving…" else "Save") }
+                                                    modifier = Modifier.width(72.dp).testTag("pdf_inline_text_save"),
+                                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
+                                                ) { Text(if (status is EditorUiStatus.Exporting) "Saving…" else "Save", maxLines = 1, softWrap = false) }
                                             }
                                         }
                                     }
