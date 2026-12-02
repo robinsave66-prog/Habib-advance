@@ -305,6 +305,60 @@ class PdfCraftNativeTextEditEngineInstrumentedTest {
     }
 
     @Test
+    fun replacementKeepsTheTappedRunsOriginalPointSize() = runBlocking {
+        val source = File(context.cacheDir, "pdfcraft-size-by-tap-${System.nanoTime()}.pdf")
+        PDDocument().use { document ->
+            val page = PDPage(PDRectangle(420f, 600f))
+            document.addPage(page)
+            PDPageContentStream(document, page).use { stream ->
+                stream.beginText()
+                stream.newLineAtOffset(48f, 520f)
+                stream.setFont(PDType1Font.HELVETICA, 8f)
+                stream.showText("Small ")
+                stream.setFont(PDType1Font.HELVETICA_BOLD, 18f)
+                stream.showText("12345")
+                stream.setFont(PDType1Font.HELVETICA, 8f)
+                stream.showText(" small")
+                stream.endText()
+            }
+            document.save(source)
+        }
+
+        val tappedBounds = findOccurrenceBounds(source, "12345", occurrence = 0)
+        val output = engine.replaceText(
+            sourceUri = Uri.fromFile(source),
+            pageIndex = 0,
+            oldText = "12345",
+            newText = "67890",
+            outputFileName = "pdfcraft-selected-size-test.pdf",
+            selectionBounds = tappedBounds
+        )
+        val after = readGlyphs(output)
+        val replacement = after.first { it.unicode == "6" }
+        assertEquals("Replacement must keep the tapped run's 18pt size", 18f, replacement.fontSize, 0.1f)
+        assertTrue("Replacement must keep the tapped bold style", replacement.fontName.contains("Bold", ignoreCase = true))
+    }
+
+    @Test
+    fun deletingSelectedNativeTextRemovesGlyphsWithoutAddingCoverText() = runBlocking {
+        val source = createPdf("Keep remove Keep")
+        val tappedBounds = findOccurrenceBounds(source, "remove", occurrence = 0)
+        val output = engine.replaceText(
+            sourceUri = Uri.fromFile(source),
+            pageIndex = 0,
+            oldText = "remove",
+            newText = "",
+            outputFileName = "pdfcraft-delete-selected-text-test.pdf",
+            selectionBounds = tappedBounds
+        )
+        PDDocument.load(output).use { edited ->
+            val text = PDFTextStripper().getText(edited).replace(Regex("\\s+"), " ").trim()
+            assertTrue("Text on both sides must remain", text.startsWith("Keep") && text.endsWith("Keep"))
+            assertFalse("Deleted glyphs must not remain searchable", text.contains("remove"))
+        }
+    }
+
+    @Test
     fun repeatedExportsDoNotOverwriteAnEarlierEditedPdf() = runBlocking {
         val source = createPdf("Start original phrase End")
         val first = engine.replaceText(
