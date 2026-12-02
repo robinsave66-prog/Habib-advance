@@ -108,6 +108,7 @@ jobs:
         run: |
           gradle --no-configuration-cache assembleDebug assembleDebugAndroidTest
 
+      # Test branches run the full suite so PDF delete/render regressions are exercised before release.
       - name: Run PDF validation and complete Android instrumentation suite
         env:
           ANDROID_I_WANT_MY_TCG: "yes"
