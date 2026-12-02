@@ -47,14 +47,13 @@ class PdfNativeTextEditEngine(private val context: Context) {
     ): File = withContext(Dispatchers.IO) {
         require(pageIndex >= 0) { "Page index cannot be negative." }
         require(oldText.isNotBlank()) { "Select some existing PDF text first." }
-        require(newText.isNotEmpty()) { "Replacement text cannot be empty." }
         val bengaliEdit = containsBengali(oldText) || containsBengali(newText)
         if (bengaliEdit) {
             require(containsBengali(oldText) && containsBengali(newText)) {
                 "Bengali native editing requires Bengali text in both the selected phrase and replacement."
             }
         } else {
-            require(isSupportedSimpleText(oldText) && isSupportedSimpleText(newText)) {
+            require(isSupportedSimpleText(oldText) && (newText.isEmpty() || isSupportedSimpleText(newText))) {
                 "This native-edit mode supports simple Latin text and punctuation."
             }
         }
@@ -126,7 +125,7 @@ class PdfNativeTextEditEngine(private val context: Context) {
                         replacement.add(COSString(font.encode(decoded.substring(prefixCursor, first))))
                     }
 
-                    replacement.add(COSString(font.encode(newText)))
+                    if (newText.isNotEmpty()) replacement.add(COSString(font.encode(newText)))
                     adjustments.filter { it.first > first && it.first <= end }
                         .forEach { replacement.add(it.second) }
                     if (kotlin.math.abs(advanceCorrection) > 0.01f) {

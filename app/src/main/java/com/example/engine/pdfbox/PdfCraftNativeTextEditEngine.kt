@@ -42,7 +42,19 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
         }
         require(pageIndex >= 0) { "Page index cannot be negative." }
         require(oldText.isNotBlank()) { "Select some existing PDF text first." }
-        require(newText.isNotEmpty()) { "Replacement text cannot be empty." }
+        // Paragraph reflow is not a safe deletion primitive: an empty paragraph replacement
+        // may repaint the paragraph area. Delete native text by rewriting its original Tj/TJ
+        // operand instead; unsupported or ambiguous encodings are refused without a cover.
+        // Scanned/OCR text follows the separate image-redaction path in the ViewModel.
+        if (newText.isEmpty()) {
+            return@withContext PdfNativeTextEditEngine(context).replaceText(
+                sourceUri = sourceUri,
+                pageIndex = pageIndex,
+                oldText = oldText,
+                newText = "",
+                outputFileName = outputFileName
+            )
+        }
 
         val cacheInput = File(context.cacheDir, "pdfcraft-source-${System.nanoTime()}.pdf")
         val outputDirectory = File(context.filesDir, "documents").apply { mkdirs() }
@@ -144,7 +156,8 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
                 editorText = target.originalText,
                 selectedStart = selectedRange.first,
                 selectedEndExclusive = selectedRange.last + 1,
-                replacementText = newText
+                replacementText = newText,
+                selectionBounds = selectionBounds
             )
             // Preview and Apply receive the same explicit style range. This matters when the
             // selected run starts after a space owned by a differently styled preceding run.
@@ -189,7 +202,7 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
                 "text_paragraphs",
                 JSONObject().put("doc", verificationDocumentId).put("page", pageNumber)
             ).optJSONArray("paragraphs") ?: JSONArray()
-            val normalizedExpected = normalize(newText)
+            val normalizedExpected = normalize(replacementParagraph)
             val savedText = buildString {
                 for (index in 0 until verified.length()) {
                     val paragraph = verified.optJSONObject(index) ?: continue
@@ -197,8 +210,14 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
                     append(paragraph.optString("editor_text").ifBlank { paragraph.optString("text") })
                 }
             }
-            check(normalize(savedText).contains(normalizedExpected)) {
-                "The edited PDF was saved but the replacement text could not be verified after reopening."
+            val normalizedSaved = normalize(savedText)
+            val isVerified = if (normalizedExpected.isEmpty()) {
+                !normalizedSaved.contains(normalize(target.originalText))
+            } else {
+                normalizedSaved.contains(normalizedExpected)
+            }
+            check(isVerified) {
+                "The edited PDF was saved but the replacement paragraph could not be verified after reopening."
             }
 
             completed = true
@@ -224,77 +243,69 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
         editorText: String,
         selectedStart: Int,
         selectedEndExclusive: Int,
-        replacementText: String
+        replacementText: String,
+        selectionBounds: RectF?
     ): JSONArray {
-        // Paragraph/line summaries expose only a base style. A mixed-style paragraph
-        // therefore cannot identify the selected run. Read the actual source glyphs
-        // from PDFBox and use the font attached to the selected characters.
-        data class Glyph(val text: String, val fontName: String)
+        data class Glyph(
+            val text: String, val fontName: String, val fontSize: Float,
+            val left: Float, val top: Float, val right: Float, val bottom: Float
+        )
         val glyphs = ArrayList<Glyph>()
         val stripper = object : com.tom_roush.pdfbox.text.PDFTextStripper() {
             override fun processTextPosition(position: com.tom_roush.pdfbox.text.TextPosition) {
-                val value = position.unicode ?: ""
-                if (value.isNotEmpty()) {
-                    // Some real-world PDFs contain font dictionaries without a BaseFont name.
-                    // PDFBox then returns null from getName(); Kotlin's non-null interop used
-                    // to throw before the replacement could be saved. An unnamed font simply
-                    // has no safe standard-family override, so let PdfCraft retain its fallback.
-                    val fontName = safePdfFontName { position.font.name }
-                    glyphs += Glyph(value, fontName)
-                }
+                val value = position.unicode.orEmpty()
+                if (value.isNotEmpty()) glyphs += Glyph(
+                    value, safePdfFontName { position.font.name }, position.fontSizeInPt,
+                    position.xDirAdj, position.yDirAdj - position.heightDir,
+                    position.xDirAdj + position.widthDirAdj, position.yDirAdj
+                )
                 super.processTextPosition(position)
             }
         }
         stripper.startPage = pageIndex + 1
         stripper.endPage = pageIndex + 1
-        com.tom_roush.pdfbox.pdmodel.PDDocument.load(sourcePdf).use { document ->
-            stripper.getText(document)
+        com.tom_roush.pdfbox.pdmodel.PDDocument.load(sourcePdf).use { stripper.getText(it) }
+        val wanted = selectedText.filterNot { it.isWhitespace() }.toList()
+        if (wanted.isEmpty() || glyphs.isEmpty()) return JSONArray()
+        val characters = glyphs.flatMap { glyph -> glyph.text.filterNot { it.isWhitespace() }.map { it to glyph } }
+        if (wanted.size > characters.size) return JSONArray()
+        val candidates = (0..(characters.size - wanted.size)).mapNotNull { index ->
+            if (!wanted.indices.all { characters[index + it].first == wanted[it] }) return@mapNotNull null
+            val selected = characters.subList(index, index + wanted.size).map { it.second }.distinct()
+            val bounds = RectF(selected.minOf { it.left }, selected.minOf { it.top },
+                selected.maxOf { it.right }, selected.maxOf { it.bottom })
+            Triple(selected, bounds, index)
         }
-        if (glyphs.isEmpty()) return JSONArray()
-
-        // TextPosition callbacks do not include the synthetic spaces PDFTextStripper
-        // inserts between separate showText operations. Match the selected phrase by
-        // its non-whitespace characters so run boundaries do not shift the glyph offsets.
-        val selectedCharacters = selectedText.filterNot { it.isWhitespace() }
-        if (selectedCharacters.isEmpty()) return JSONArray()
-        val characterGlyphs = glyphs.flatMap { glyph ->
-            glyph.text.filterNot { it.isWhitespace() }.map { character -> character to glyph }
-        }
-        val wanted = selectedCharacters.toList()
-        if (wanted.size > characterGlyphs.size) return JSONArray()
-        val starts = (0..(characterGlyphs.size - wanted.size)).filter { start ->
-            wanted.indices.all { offset -> characterGlyphs[start + offset].first == wanted[offset] }
-        }
-        // Do not guess when the selected phrase appears more than once on the page.
-        if (starts.size != 1) return JSONArray()
-        val selectedGlyphs = characterGlyphs
-            .subList(starts.single(), starts.single() + wanted.size)
-            .map { it.second }
-            .distinct()
+        val chosen = if (selectionBounds != null) {
+            candidates.filter { (_, bounds, _) ->
+                RectF.intersects(bounds, selectionBounds) ||
+                    bounds.contains(selectionBounds.centerX(), selectionBounds.centerY())
+            }.minByOrNull { (_, bounds, _) ->
+                kotlin.math.abs(bounds.centerX() - selectionBounds.centerX()) +
+                    kotlin.math.abs(bounds.centerY() - selectionBounds.centerY())
+            }
+        } else candidates.singleOrNull()
+        val selectedGlyphs = chosen?.first ?: return JSONArray()
         val sourceFont = selectedGlyphs.first().fontName
         if (selectedGlyphs.any { it.fontName != sourceFont }) return JSONArray()
-
+        val sizes = selectedGlyphs.map { it.fontSize }.filter { it.isFinite() && it > 0f }.sorted()
+        if (sizes.isEmpty()) return JSONArray()
+        val sourceSize = sizes[sizes.size / 2]
         val font = sourceFont.lowercase()
         val family = when {
             font.contains("helvetica") || font.contains("arial") -> "helvetica"
             font.contains("times") -> "times"
             font.contains("courier") -> "courier"
-            else -> return JSONArray()
+            else -> null
         }
         val bold = font.contains("bold") || font.contains("black") || font.contains("demi")
         val italic = font.contains("italic") || font.contains("oblique")
         val startByte = editorText.substring(0, selectedStart).toByteArray(Charsets.UTF_8).size
         val endByte = startByte + replacementText.toByteArray(Charsets.UTF_8).size
-        if (startByte >= endByte || selectedEndExclusive <= selectedStart) return JSONArray()
-
-        val result = JSONArray().put(
-            JSONObject()
-                .put("range", JSONArray().put(startByte).put(endByte))
-                .put("font", family)
-                .put("bold", bold)
-                .put("italic", italic)
-        )
-        return result
+        if (selectedEndExclusive <= selectedStart || startByte >= endByte) return JSONArray()
+        val style = JSONObject().put("range", JSONArray().put(startByte).put(endByte)).put("size", sourceSize)
+        if (family != null) style.put("font", family).put("bold", bold).put("italic", italic)
+        return JSONArray().put(style)
     }
 
     /**

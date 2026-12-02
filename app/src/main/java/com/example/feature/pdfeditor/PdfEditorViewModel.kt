@@ -316,7 +316,13 @@ class PdfEditorViewModel(
         val words = _selectedWords.value
         if (words.isEmpty()) return
         val source = sourceDocUri ?: run {
-            _status.value = EditorUiStatus.Error("Open a PDF before applying redaction.")
+            _status.value = EditorUiStatus.Error("Open a PDF before deleting selected content.")
+            return
+        }
+        val hasOcr = words.any { it.isOcr }
+        val hasNative = words.any { !it.isOcr }
+        if (hasOcr && hasNative) {
+            _status.value = EditorUiStatus.Error("Select native PDF text or scanned OCR text separately.")
             return
         }
         val page = _currentPage.value
@@ -330,32 +336,57 @@ class PdfEditorViewModel(
             _status.value = EditorUiStatus.Error("The selected text has invalid page coordinates.")
             return
         }
-        _status.value = EditorUiStatus.Exporting("Applying permanent redaction and flattening PDF pages…")
+        val oldText = words.joinToString(" ") { it.text }.trim()
+        if (oldText.isBlank()) {
+            _status.value = EditorUiStatus.Error("No readable PDF text was selected.")
+            return
+        }
+        _status.value = EditorUiStatus.Exporting(
+            if (hasOcr) "Removing scanned text and reconstructing its local background…"
+            else "Removing selected native PDF text without covering the page…"
+        )
         viewModelScope.launch {
             var stagedOverlayPdf: File? = null
             try {
-                val redactionSource = if (_elements.value.isNotEmpty()) {
+                val deletionSource = if (_elements.value.isNotEmpty()) {
                     stagedOverlayPdf = overlayExportEngine.export(
                         sourceUri = source,
                         elementsByPage = _elements.value,
-                        outputFileName = "Pre_Redaction_${System.currentTimeMillis()}.pdf"
+                        outputFileName = "Pre_Delete_${System.currentTimeMillis()}.pdf"
                     )
                     Uri.fromFile(stagedOverlayPdf)
                 } else source
 
-                val redactedFile = secureRedactionEngine.redact(
-                    sourceUri = redactionSource,
-                    redactionsByPage = mapOf(page to listOf(bounds)),
-                    outputFileName = "Secure_Redaction_${System.currentTimeMillis()}.pdf"
-                )
-                val redactedUri = FileProvider.getUriForFile(
+                val deletedFile = if (hasOcr) {
+                    // OCR text is part of the page image. Reconstruct the local background
+                    // instead of painting the default opaque black redaction rectangle.
+                    secureRedactionEngine.redact(
+                        sourceUri = deletionSource,
+                        redactionsByPage = mapOf(page to listOf(bounds)),
+                        outputFileName = "Delete_Scanned_Text_${System.currentTimeMillis()}.pdf",
+                        fillColor = null
+                    )
+                } else {
+                    // Native text is removed from the PDF content stream. This preserves
+                    // the original page artwork/background and avoids any cover rectangle.
+                    nativeTextEditEngine.replaceText(
+                        sourceUri = deletionSource,
+                        pageIndex = page,
+                        oldText = oldText,
+                        newText = "",
+                        outputFileName = "Delete_Native_Text_${System.currentTimeMillis()}.pdf",
+                        selectionBounds = bounds
+                    )
+                }
+
+                val deletedUri = FileProvider.getUriForFile(
                     context,
                     "${context.packageName}.fileprovider",
-                    redactedFile
+                    deletedFile
                 )
-                when (val loaded = renderer.openDocument(redactedUri)) {
+                when (val loaded = renderer.openDocument(deletedUri)) {
                     is PdfLoadResult.Success -> {
-                        sourceDocUri = redactedUri
+                        sourceDocUri = deletedUri
                         _elements.value = emptyMap()
                         _detectedWords.value = emptyMap()
                         _selectedWords.value = emptyList()
@@ -369,11 +400,11 @@ class PdfEditorViewModel(
                     is PdfLoadResult.PasswordRequired -> _status.value = EditorUiStatus.Error(loaded.message)
                     is PdfLoadResult.Corrupted -> _status.value = EditorUiStatus.Error(loaded.message)
                     is PdfLoadResult.Error -> _status.value = EditorUiStatus.Error(
-                        loaded.throwable.localizedMessage ?: "Could not reopen the redacted PDF."
+                        loaded.throwable.localizedMessage ?: "Could not reopen the deleted PDF."
                     )
                 }
             } catch (error: Exception) {
-                _status.value = EditorUiStatus.Error(error.localizedMessage ?: "Permanent PDF redaction failed.")
+                _status.value = EditorUiStatus.Error(error.localizedMessage ?: "PDF text deletion failed.")
             } finally {
                 stagedOverlayPdf?.delete()
             }
@@ -415,8 +446,10 @@ class PdfEditorViewModel(
             onComplete(false, message)
             return
         }
-        if (newText.isBlank()) {
-            val message = "Enter replacement text."
+        // Empty text is an intentional delete operation for selected native PDF text.
+        // Scanned/OCR content is image-backed and must use the redaction tool to remove it.
+        if (newText.isEmpty() && isOcrSelection) {
+            val message = "For scanned text, enter a replacement or use the redaction tool to remove it."
             _status.value = EditorUiStatus.Error(message)
             onComplete(false, message)
             return

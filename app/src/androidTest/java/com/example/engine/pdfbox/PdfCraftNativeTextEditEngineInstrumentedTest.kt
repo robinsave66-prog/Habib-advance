@@ -305,6 +305,122 @@ class PdfCraftNativeTextEditEngineInstrumentedTest {
     }
 
     @Test
+    fun replacementKeepsTheTappedRunsOriginalPointSize() = runBlocking {
+        val source = File(context.cacheDir, "pdfcraft-size-by-tap-${System.nanoTime()}.pdf")
+        PDDocument().use { document ->
+            val page = PDPage(PDRectangle(420f, 600f))
+            document.addPage(page)
+            PDPageContentStream(document, page).use { stream ->
+                stream.beginText()
+                stream.newLineAtOffset(48f, 520f)
+                stream.setFont(PDType1Font.HELVETICA, 8f)
+                stream.showText("Small ")
+                stream.setFont(PDType1Font.HELVETICA_BOLD, 18f)
+                stream.showText("12345")
+                stream.setFont(PDType1Font.HELVETICA, 8f)
+                stream.showText(" small")
+                stream.endText()
+            }
+            document.save(source)
+        }
+
+        val tappedBounds = findOccurrenceBounds(source, "12345", occurrence = 0)
+        val output = engine.replaceText(
+            sourceUri = Uri.fromFile(source),
+            pageIndex = 0,
+            oldText = "12345",
+            newText = "67890",
+            outputFileName = "pdfcraft-selected-size-test.pdf",
+            selectionBounds = tappedBounds
+        )
+        val after = readGlyphs(output)
+        val replacement = after.first { it.unicode == "6" }
+        assertEquals("Replacement must keep the tapped run's 18pt size", 18f, replacement.fontSize, 0.1f)
+        assertTrue("Replacement must keep the tapped bold style", replacement.fontName.contains("Bold", ignoreCase = true))
+    }
+
+    @Test
+    fun deletingSelectedNativeTextRemovesGlyphsWithoutAddingCoverText() = runBlocking {
+        val source = createPdf("Keep remove Keep")
+        val tappedBounds = findOccurrenceBounds(source, "remove", occurrence = 0)
+        val output = engine.replaceText(
+            sourceUri = Uri.fromFile(source),
+            pageIndex = 0,
+            oldText = "remove",
+            newText = "",
+            outputFileName = "pdfcraft-delete-selected-text-test.pdf",
+            selectionBounds = tappedBounds
+        )
+        PDDocument.load(output).use { edited ->
+            val text = PDFTextStripper().getText(edited).replace(Regex("\\s+"), " ").trim()
+            assertTrue("Text on both sides must remain", text.startsWith("Keep") && text.endsWith("Keep"))
+            assertFalse("Deleted glyphs must not remain searchable", text.contains("remove"))
+        }
+    }
+
+    @Test
+    fun deletingNativeTextLeavesTheRenderedPaperWhiteAtTheDeletedGlyphLocation() = runBlocking {
+        val source = createPdf("Keep remove Keep")
+        val tappedBounds = findOccurrenceBounds(source, "remove", occurrence = 0)
+        val output = engine.replaceText(
+            sourceUri = Uri.fromFile(source),
+            pageIndex = 0,
+            oldText = "remove",
+            newText = "",
+            outputFileName = "pdfcraft-delete-render-background-test.pdf",
+            selectionBounds = tappedBounds
+        )
+
+        // Reopen and rasterize the saved PDF exactly as a viewer does. Text extraction
+        // alone cannot detect an opaque rectangle left behind at the deleted location.
+        val descriptor = ParcelFileDescriptor.open(output, ParcelFileDescriptor.MODE_READ_ONLY)
+        descriptor.use { pfd ->
+            PdfRenderer(pfd).use { renderer ->
+                renderer.openPage(0).use { page ->
+                    val bitmap = Bitmap.createBitmap(page.width * 3, page.height * 3, Bitmap.Config.ARGB_8888)
+                    try {
+                        bitmap.eraseColor(android.graphics.Color.WHITE)
+                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        val scaleX = bitmap.width.toFloat() / page.width
+                        val scaleY = bitmap.height.toFloat() / page.height
+                        val left = (tappedBounds.left * scaleX).toInt().coerceIn(0, bitmap.width - 1)
+                        val right = (tappedBounds.right * scaleX).toInt().coerceIn(left + 1, bitmap.width)
+                        val top = (tappedBounds.top * scaleY).toInt().coerceIn(0, bitmap.height - 1)
+                        val bottom = (tappedBounds.bottom * scaleY).toInt().coerceIn(top + 1, bitmap.height)
+                        var darkPixels = 0
+                        var sampledPixels = 0
+                        for (y in top until bottom) {
+                            for (x in left until right) {
+                                val pixel = bitmap.getPixel(x, y)
+                                val brightness = (
+                                    android.graphics.Color.red(pixel) +
+                                    android.graphics.Color.green(pixel) +
+                                    android.graphics.Color.blue(pixel)
+                                ) / 3
+                                if (brightness < 80) darkPixels++
+                                sampledPixels++
+                            }
+                        }
+                        assertTrue("The deleted text region must be sampled", sampledPixels > 0)
+                        assertEquals(
+                            "Deleted native text must not leave a black/opaque cover in the rendered PDF",
+                            0,
+                            darkPixels
+                        )
+                    } finally {
+                        bitmap.recycle()
+                    }
+                }
+            }
+        }
+        PDDocument.load(output).use { edited ->
+            val text = PDFTextStripper().getText(edited)
+            assertFalse("Deleted text must also be absent from searchable PDF text", text.contains("remove"))
+            assertTrue("Unselected text must remain", text.contains("Keep"))
+        }
+    }
+
+    @Test
     fun repeatedExportsDoNotOverwriteAnEarlierEditedPdf() = runBlocking {
         val source = createPdf("Start original phrase End")
         val first = engine.replaceText(
