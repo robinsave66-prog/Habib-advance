@@ -42,7 +42,19 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
         }
         require(pageIndex >= 0) { "Page index cannot be negative." }
         require(oldText.isNotBlank()) { "Select some existing PDF text first." }
-        // Empty replacement is a true delete; PdfCraft removes selected glyphs without painting a cover.
+        // Paragraph reflow is not a safe deletion primitive: an empty paragraph replacement
+        // may repaint the paragraph area. Delete native text by rewriting its original Tj/TJ
+        // operand instead; unsupported or ambiguous encodings are refused without a cover.
+        // Scanned/OCR text follows the separate image-redaction path in the ViewModel.
+        if (newText.isEmpty()) {
+            return@withContext PdfNativeTextEditEngine(context).replaceText(
+                sourceUri = sourceUri,
+                pageIndex = pageIndex,
+                oldText = oldText,
+                newText = "",
+                outputFileName = outputFileName
+            )
+        }
 
         val cacheInput = File(context.cacheDir, "pdfcraft-source-${System.nanoTime()}.pdf")
         val outputDirectory = File(context.filesDir, "documents").apply { mkdirs() }
