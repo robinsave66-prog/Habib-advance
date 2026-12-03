@@ -343,9 +343,17 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
         for (index in 0 until fonts.length()) {
             val font = fonts.optJSONObject(index) ?: continue
             if (font.optBoolean("preview_only", false)) continue
-            val face = normalizeFontIdentity(font.optString("font"))
-            val resource = font.optString("resource")
-            if (face == wanted && resource.isNotBlank()) return resource
+            // PdfCraft's text_fonts catalogue names the PDF face as "face"
+            // (for example "Roboto-Regular"), not the automation/UI "font" label.
+            // Accept the documented face field first, retaining aliases for older bindings.
+            val faceNames = listOf(
+                font.optString("face"),
+                font.optString("font"),
+                font.optString("font_name"),
+                font.optString("name")
+            ).filter { it.isNotBlank() }
+            val resource = font.optString("resource").ifBlank { font.optString("font_resource") }
+            if (faceNames.any { normalizeFontIdentity(it) == wanted } && resource.isNotBlank()) return resource
         }
         return null
     }
