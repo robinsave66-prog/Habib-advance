@@ -60,6 +60,26 @@ class PdfCraftNativeTextEditEngineInstrumentedTest {
     }
 
     @Test
+    fun uniquelyMatchedTextCanBeEditedWhenTapBoundsSlightlyMissParagraph() = runBlocking {
+        val source = createPdf("Start original phrase End")
+        val output = engine.replaceText(
+            sourceUri = Uri.fromFile(source),
+            pageIndex = 0,
+            oldText = "original phrase",
+            newText = "a much longer inserted phrase",
+            outputFileName = "pdfcraft-unique-position-fallback-test.pdf",
+            // Deliberately outside the paragraph rectangle to simulate a small coordinate drift.
+            // Since the selected text is unique on this page, fallback is deterministic.
+            selectionBounds = RectF(1f, 1f, 2f, 2f)
+        )
+        PDDocument.load(output).use { edited ->
+            val extracted = PDFTextStripper().getText(edited)
+            assertTrue(extracted.contains("Start a much longer inserted phrase End"))
+            assertFalse(extracted.contains("Start original phrase End"))
+        }
+    }
+
+    @Test
     fun editsTextInsideAFormXObject() = runBlocking {
         val source = File(context.cacheDir, "pdfcraft-form-source-${System.nanoTime()}.pdf")
         PDDocument().use { document ->
