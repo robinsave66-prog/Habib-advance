@@ -163,6 +163,11 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
             val target = candidates.single()
             val selectedRange = target.match!!.range
             val replacementParagraph = target.originalText.replaceRange(selectedRange, newText)
+            val sourceFonts = execute(
+                session,
+                "text_fonts",
+                JSONObject().put("doc", documentId).put("page", pageNumber)
+            ).optJSONArray("fonts") ?: JSONArray()
             val ranges = selectedRunStyleRanges(
                 sourcePdf = cacheInput,
                 pageIndex = pageIndex,
@@ -171,7 +176,8 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
                 selectedStart = selectedRange.first,
                 selectedEndExclusive = selectedRange.last + 1,
                 replacementText = newText,
-                selectionBounds = selectionBounds
+                selectionBounds = selectionBounds,
+                sourceFonts = sourceFonts
             )
             // Preview and Apply receive the same explicit style range. This matters when the
             // selected run starts after a space owned by a differently styled preceding run.
@@ -248,7 +254,8 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
      * PdfCraft preserves unchanged source runs automatically. A changed run normally inherits
      * the character immediately before the edit; when a selection begins after a space in another
      * style, that default is wrong. Add an explicit range for the replacement when the entire
-     * selection belongs to one supported standard-font run.
+     * selection belongs to one source-font run. Embedded source faces are selected by their
+     * original PDF resource, not substituted with a generic standard family.
      */
     private fun selectedRunStyleRanges(
         sourcePdf: File,
@@ -258,7 +265,8 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
         selectedStart: Int,
         selectedEndExclusive: Int,
         replacementText: String,
-        selectionBounds: RectF?
+        selectionBounds: RectF?,
+        sourceFonts: JSONArray
     ): JSONArray {
         data class Glyph(
             val text: String, val fontName: String, val fontSize: Float,
@@ -318,9 +326,32 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
         val endByte = startByte + replacementText.toByteArray(Charsets.UTF_8).size
         if (selectedEndExclusive <= selectedStart || startByte >= endByte) return JSONArray()
         val style = JSONObject().put("range", JSONArray().put(startByte).put(endByte)).put("size", sourceSize)
-        if (family != null) style.put("font", family).put("bold", bold).put("italic", italic)
+        val sourceResource = matchingEmbeddedFontResource(sourceFonts, sourceFont)
+        if (sourceResource != null) {
+            style.put("font_resource", sourceResource)
+        } else if (family != null) {
+            // Base-14 fonts are not embedded in the PDF; keep the existing standard-family
+            // mapping as a compatibility fallback for those resources.
+            style.put("font", family).put("bold", bold).put("italic", italic)
+        }
         return JSONArray().put(style)
     }
+
+    private fun matchingEmbeddedFontResource(fonts: JSONArray, sourceFontName: String): String? {
+        val wanted = normalizeFontIdentity(sourceFontName)
+        if (wanted.isEmpty()) return null
+        for (index in 0 until fonts.length()) {
+            val font = fonts.optJSONObject(index) ?: continue
+            if (font.optBoolean("preview_only", false)) continue
+            val face = normalizeFontIdentity(font.optString("font"))
+            val resource = font.optString("resource")
+            if (face == wanted && resource.isNotBlank()) return resource
+        }
+        return null
+    }
+
+    private fun normalizeFontIdentity(name: String): String =
+        name.substringAfterLast('+').lowercase().filter { it.isLetterOrDigit() }
 
     /**
      * When the same single word occurs more than once inside one paragraph, map the tapped
