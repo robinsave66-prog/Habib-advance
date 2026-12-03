@@ -373,22 +373,46 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
     ): String? {
         val wanted = normalizeFontIdentity(sourceFontName)
         if (wanted.isEmpty()) return null
-        return runCatching {
+        return try {
             val discovered = execute(session, "text_font_files", JSONObject())
-                .optJSONArray("fonts") ?: return@runCatching null
-            val candidate = (0 until discovered.length())
-                .mapNotNull { discovered.optJSONObject(it) }
-                .firstOrNull { font ->
-                    normalizeFontIdentity(font.optString("font").ifBlank { font.optString("family") }) == wanted
-                } ?: return@runCatching null
-            val path = candidate.optString("path").takeIf { it.isNotBlank() } ?: return@runCatching null
+                .optJSONArray("fonts")
+            if (discovered == null) {
+                android.util.Log.w("PdfFontMatch", "text_font_files returned no fonts array for source=$sourceFontName")
+                return null
+            }
+            val candidates = (0 until discovered.length()).mapNotNull { discovered.optJSONObject(it) }
+            android.util.Log.d(
+                "PdfFontMatch",
+                "font discovery count=${candidates.size}; wanted=$wanted; entries=" +
+                    candidates.joinToString { font ->
+                        "${font.optString("font")}/${font.optString("family")}@${font.optString("path")}"
+                    }
+            )
+            val candidate = candidates.firstOrNull { font ->
+                val identity = normalizeFontIdentity(font.optString("font").ifBlank { font.optString("family") })
+                identity == wanted
+            }
+            if (candidate == null) {
+                android.util.Log.w("PdfFontMatch", "no full-face candidate matched source=$sourceFontName wanted=$wanted")
+                return null
+            }
+            val path = candidate.optString("path").takeIf { it.isNotBlank() }
+                ?: run {
+                    android.util.Log.w("PdfFontMatch", "matched font has no path: $candidate")
+                    return null
+                }
             val imported = execute(
                 session,
                 "text_font_import",
                 JSONObject().put("doc", documentId).put("page", pageNumber).put("path", path)
             )
-            imported.optString("resource").takeIf { it.isNotBlank() }
-        }.getOrNull()
+            val resource = imported.optString("resource").takeIf { it.isNotBlank() }
+            android.util.Log.d("PdfFontMatch", "font import path=$path response=$imported resource=$resource")
+            resource
+        } catch (error: Exception) {
+            android.util.Log.e("PdfFontMatch", "full-face discovery/import failed for source=$sourceFontName", error)
+            null
+        }
     }
 
     /**
