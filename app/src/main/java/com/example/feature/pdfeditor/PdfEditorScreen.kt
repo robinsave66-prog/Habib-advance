@@ -596,7 +596,7 @@ fun PdfEditorScreen(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
-                            text = "Error Opening Document",
+                            text = "PDF Operation Failed",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.error
@@ -604,7 +604,10 @@ fun PdfEditorScreen(
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(text = s.message, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
                         Spacer(modifier = Modifier.height(16.dp))
-                        Button(onClick = onBackClick) { Text("Go Back") }
+                        Button(
+                            onClick = { viewModel.resetExportStatus() },
+                            modifier = Modifier.testTag("pdf_error_return_button")
+                        ) { Text("Return to PDF") }
                     }
                 }
                 is EditorUiStatus.Loaded -> {
