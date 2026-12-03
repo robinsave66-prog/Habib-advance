@@ -326,7 +326,13 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
         val endByte = startByte + replacementText.toByteArray(Charsets.UTF_8).size
         if (selectedEndExclusive <= selectedStart || startByte >= endByte) return JSONArray()
         val style = JSONObject().put("range", JSONArray().put(startByte).put(endByte)).put("size", sourceSize)
+        // PdfCraft's validated text_fonts catalogue intentionally lists only embedded
+        // sfnt programs it can safely shape. Some valid PDF source fonts (including Type0
+        // resources produced by PDFBox) may be omitted from that catalogue. The source page
+        // resource is still a valid font_resource for text_edit, so resolve the exact PDF
+        // resource by its BaseFont name before falling back to a generic standard family.
         val sourceResource = matchingEmbeddedFontResource(sourceFonts, sourceFont)
+            ?: matchingPdfFontResource(sourcePdf, pageIndex, sourceFont)
         android.util.Log.d(
             "PdfFontMatch",
             "sourceFont=$sourceFont fonts=$sourceFonts matchedResource=$sourceResource"
@@ -339,6 +345,26 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
             style.put("font", family).put("bold", bold).put("italic", italic)
         }
         return JSONArray().put(style)
+    }
+
+    /**
+     * Resolve the original page font resource directly from the PDF when PdfCraft's
+     * validated sfnt catalogue omits a source face. The returned resource key is the same
+     * page-level key accepted by text_edit.font_resource; no font is synthesized or substituted.
+     */
+    private fun matchingPdfFontResource(sourcePdf: File, pageIndex: Int, sourceFontName: String): String? {
+        val wanted = normalizeFontIdentity(sourceFontName)
+        if (wanted.isEmpty()) return null
+        return runCatching {
+            com.tom_roush.pdfbox.pdmodel.PDDocument.load(sourcePdf).use { document ->
+                val resources = document.getPage(pageIndex).resources ?: return@use null
+                resources.fontNames.firstNotNullOfOrNull { resourceName ->
+                    val font = runCatching { resources.getFont(resourceName) }.getOrNull() ?: return@firstNotNullOfOrNull null
+                    val face = safePdfFontName { font.name }
+                    resourceName.name.takeIf { normalizeFontIdentity(face) == wanted }
+                }
+            }
+        }.getOrNull()
     }
 
     private fun matchingEmbeddedFontResource(fonts: JSONArray, sourceFontName: String): String? {
