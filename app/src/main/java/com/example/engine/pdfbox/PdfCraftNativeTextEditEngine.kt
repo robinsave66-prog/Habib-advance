@@ -327,6 +327,10 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
         if (selectedEndExclusive <= selectedStart || startByte >= endByte) return JSONArray()
         val style = JSONObject().put("range", JSONArray().put(startByte).put(endByte)).put("size", sourceSize)
         val sourceResource = matchingEmbeddedFontResource(sourceFonts, sourceFont)
+        android.util.Log.d(
+            "PdfFontMatch",
+            "sourceFont=$sourceFont fonts=$sourceFonts matchedResource=$sourceResource"
+        )
         if (sourceResource != null) {
             style.put("font_resource", sourceResource)
         } else if (family != null) {
@@ -353,6 +357,10 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
                 font.optString("name")
             ).filter { it.isNotBlank() }
             val resource = font.optString("resource").ifBlank { font.optString("font_resource") }
+            android.util.Log.d(
+                "PdfFontMatch",
+                "candidateFaces=$faceNames resource=$resource wanted=$wanted previewOnly=${font.optBoolean("preview_only", false)}"
+            )
             if (faceNames.any { normalizeFontIdentity(it) == wanted } && resource.isNotBlank()) return resource
         }
         return null
