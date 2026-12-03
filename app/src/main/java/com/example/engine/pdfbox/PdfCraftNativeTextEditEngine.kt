@@ -270,7 +270,7 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
         replacementText: String,
         selectionBounds: RectF?,
         sourceFonts: JSONArray,
-        session: PdfCraftSession,
+        session: MobileSession,
         documentId: Long,
         pageNumber: Int
     ): JSONArray {
@@ -366,7 +366,7 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
      * document; PdfCraft then completes the source subset without changing its identity.
      */
     private fun importMatchingFullFace(
-        session: PdfCraftSession,
+        session: MobileSession,
         documentId: Long,
         pageNumber: Int,
         sourceFontName: String
