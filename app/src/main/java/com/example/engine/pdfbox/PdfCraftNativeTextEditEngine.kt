@@ -177,7 +177,10 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
                 selectedEndExclusive = selectedRange.last + 1,
                 replacementText = newText,
                 selectionBounds = selectionBounds,
-                sourceFonts = sourceFonts
+                sourceFonts = sourceFonts,
+                session = session,
+                documentId = documentId,
+                pageNumber = pageNumber
             )
             // Preview and Apply receive the same explicit style range. This matters when the
             // selected run starts after a space owned by a differently styled preceding run.
@@ -266,7 +269,10 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
         selectedEndExclusive: Int,
         replacementText: String,
         selectionBounds: RectF?,
-        sourceFonts: JSONArray
+        sourceFonts: JSONArray,
+        session: PdfCraftSession,
+        documentId: Long,
+        pageNumber: Int
     ): JSONArray {
         data class Glyph(
             val text: String, val fontName: String, val fontSize: Float,
@@ -331,7 +337,14 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
         // resources produced by PDFBox) may be omitted from that catalogue. The source page
         // resource is still a valid font_resource for text_edit, so resolve the exact PDF
         // resource by its BaseFont name before falling back to a generic standard family.
-        val sourceResource = matchingEmbeddedFontResource(sourceFonts, sourceFont)
+        val fullFaceResource = importMatchingFullFace(
+            session = session,
+            documentId = documentId,
+            pageNumber = pageNumber,
+            sourceFontName = sourceFont
+        )
+        val sourceResource = fullFaceResource
+            ?: matchingEmbeddedFontResource(sourceFonts, sourceFont)
             ?: matchingPdfFontResource(sourcePdf, pageIndex, sourceFont)
         android.util.Log.d(
             "PdfFontMatch",
@@ -345,6 +358,37 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
             style.put("font", family).put("bold", bold).put("italic", italic)
         }
         return JSONArray().put(style)
+    }
+
+    /**
+     * A PDF subset may not contain glyphs needed by newly inserted text. Discover an
+     * openly licensed full installed face with the same family and register it in the
+     * document; PdfCraft then completes the source subset without changing its identity.
+     */
+    private fun importMatchingFullFace(
+        session: PdfCraftSession,
+        documentId: Long,
+        pageNumber: Int,
+        sourceFontName: String
+    ): String? {
+        val wanted = normalizeFontIdentity(sourceFontName)
+        if (wanted.isEmpty()) return null
+        return runCatching {
+            val discovered = execute(session, "text_font_files", JSONObject())
+                .optJSONArray("fonts") ?: return@runCatching null
+            val candidate = (0 until discovered.length())
+                .mapNotNull { discovered.optJSONObject(it) }
+                .firstOrNull { font ->
+                    normalizeFontIdentity(font.optString("font").ifBlank { font.optString("family") }) == wanted
+                } ?: return@runCatching null
+            val path = candidate.optString("path").takeIf { it.isNotBlank() } ?: return@runCatching null
+            val imported = execute(
+                session,
+                "text_font_import",
+                JSONObject().put("doc", documentId).put("page", pageNumber).put("path", path)
+            )
+            imported.optString("resource").takeIf { it.isNotBlank() }
+        }.getOrNull()
     }
 
     /**
