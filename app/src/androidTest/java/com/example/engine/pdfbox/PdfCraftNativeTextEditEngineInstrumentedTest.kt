@@ -17,6 +17,7 @@ import com.tom_roush.pdfbox.pdmodel.PDResources
 import com.tom_roush.pdfbox.pdmodel.graphics.form.PDFormXObject
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
+import com.tom_roush.pdfbox.pdmodel.font.PDType0Font
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.tom_roush.pdfbox.text.TextPosition
 import kotlinx.coroutines.runBlocking
@@ -166,6 +167,58 @@ class PdfCraftNativeTextEditEngineInstrumentedTest {
             val text = PDFTextStripper().getText(edited)
             assertTrue(text.contains("Start a much longer replacement phrase End"))
             assertFalse(text.contains("Start original phrase End"))
+        }
+    }
+
+    @Test
+    fun preservesEmbeddedSourceFontInMixedFontParagraph() = runBlocking {
+        val source = File(context.cacheDir, "pdfcraft-embedded-font-source-${System.nanoTime()}.pdf")
+        val systemFont = File("/system/fonts/Roboto-Regular.ttf")
+        assertTrue("The Android test emulator must provide its Roboto font", systemFont.isFile)
+        PDDocument().use { document ->
+            val page = PDPage(PDRectangle(520f, 600f))
+            document.addPage(page)
+            val embeddedFont = systemFont.inputStream().use { PDType0Font.load(document, it) }
+            PDPageContentStream(document, page).use { stream ->
+                stream.beginText()
+                stream.newLineAtOffset(52f, 520f)
+                stream.setFont(PDType1Font.HELVETICA, 14f)
+                stream.showText("Start ")
+                stream.setFont(embeddedFont, 14f)
+                stream.showText("original phrase")
+                stream.setFont(PDType1Font.HELVETICA_OBLIQUE, 14f)
+                stream.showText(" End")
+                stream.endText()
+            }
+            document.save(source)
+        }
+
+        val before = readGlyphs(source)
+        val originalTarget = before.first { it.unicode == "o" }
+        assertTrue("Fixture must use an embedded Roboto face", originalTarget.fontName.contains("Roboto", ignoreCase = true))
+        val tappedBounds = findOccurrenceBounds(source, "original phrase", occurrence = 0)
+        val output = engine.replaceText(
+            sourceUri = Uri.fromFile(source),
+            pageIndex = 0,
+            oldText = "original phrase",
+            newText = "a much longer embedded-font replacement",
+            outputFileName = "pdfcraft-embedded-font-preservation-test.pdf",
+            selectionBounds = tappedBounds
+        )
+        val after = readGlyphs(output)
+        val inserted = after.first { it.unicode == "a" && it.x >= originalTarget.x - 0.1f }
+        assertEquals(
+            "Replacement must use the original embedded Roboto face, not the preceding Helvetica run",
+            originalTarget.fontName,
+            inserted.fontName
+        )
+        assertEquals("Replacement must keep the embedded source face's point size", originalTarget.fontSize, inserted.fontSize, 0.01f)
+        assertTrue("Unchanged prefix must retain Helvetica", after.first { it.unicode == "S" }.fontName.contains("Helvetica", true))
+        assertTrue("Unchanged suffix must retain Helvetica Oblique", after.first { it.unicode == "E" }.fontName.contains("Oblique", true))
+        PDDocument.load(output).use { edited ->
+            val extracted = PDFTextStripper().getText(edited)
+            assertTrue(extracted.contains("Start a much longer embedded-font replacement End"))
+            assertFalse(extracted.contains("Start original phrase End"))
         }
     }
 
