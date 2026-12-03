@@ -118,8 +118,22 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
             } else {
                 textCandidates
             }
+            // A tap rectangle can miss the paragraph by a few points because viewer scaling,
+            // page rotation, or glyph bounds differ between the selection and native engine.
+            // Recover only when the entire page has exactly one paragraph candidate AND that
+            // paragraph contains exactly one textual occurrence. Never guess among duplicates.
+            val candidatesToResolve = if (
+                selectionBounds != null &&
+                locatedCandidates.isEmpty() &&
+                textCandidates.size == 1 &&
+                textCandidates.single().match != null
+            ) {
+                textCandidates
+            } else {
+                locatedCandidates
+            }
             val candidates = if (selectionBounds != null) {
-                locatedCandidates.map { candidate ->
+                candidatesToResolve.map { candidate ->
                     if (candidate.match != null) candidate else candidate.copy(
                         match = matchOccurrenceAtPosition(
                             sourcePdf = cacheInput,
@@ -133,7 +147,7 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
                     )
                 }
             } else {
-                locatedCandidates
+                candidatesToResolve
             }
 
             require(candidates.size == 1 && candidates.single().match != null) {
