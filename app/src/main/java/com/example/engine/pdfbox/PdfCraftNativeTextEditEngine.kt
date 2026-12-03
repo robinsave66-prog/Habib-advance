@@ -392,15 +392,18 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
                 val identity = normalizeFontIdentity(font.optString("font").ifBlank { font.optString("family") })
                 identity == wanted
             }
-            if (candidate == null) {
-                android.util.Log.w("PdfFontMatch", "no full-face candidate matched source=$sourceFontName wanted=$wanted")
+            // Android's system Roboto files are directly readable by the app but are not
+            // necessarily included in PdfCraft's embeddable-font discovery catalogue.
+            // Use only exact, known face-name mappings; never substitute a different face.
+            val discoveredPath = candidate?.optString("path")?.takeIf { it.isNotBlank() }
+            val path = discoveredPath ?: knownAndroidSystemFontPath(sourceFontName)
+            if (path == null) {
+                android.util.Log.w("PdfFontMatch", "no full-face candidate or exact Android system face matched source=$sourceFontName wanted=$wanted")
                 return null
             }
-            val path = candidate.optString("path").takeIf { it.isNotBlank() }
-                ?: run {
-                    android.util.Log.w("PdfFontMatch", "matched font has no path: $candidate")
-                    return null
-                }
+            if (candidate == null) {
+                android.util.Log.d("PdfFontMatch", "using exact Android system font path=$path for source=$sourceFontName")
+            }
             val imported = execute(
                 session,
                 "text_font_import",
@@ -458,6 +461,22 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
             if (faceNames.any { normalizeFontIdentity(it) == wanted } && resource.isNotBlank()) return resource
         }
         return null
+    }
+
+    /**
+     * Resolve only exact Android Roboto faces. This is a fallback for devices where
+     * text_font_files does not enumerate /system/fonts, not a generic font substitution.
+     */
+    private fun knownAndroidSystemFontPath(sourceFontName: String): String? {
+        val identity = normalizeFontIdentity(sourceFontName)
+        val fileName = when (identity) {
+            "robotoregular" -> "Roboto-Regular.ttf"
+            "robotobold" -> "Roboto-Bold.ttf"
+            "robotoitalic" -> "Roboto-Italic.ttf"
+            "robotobolditalic" -> "Roboto-BoldItalic.ttf"
+            else -> return null
+        }
+        return File("/system/fonts", fileName).takeIf { it.isFile }?.absolutePath
     }
 
     private fun normalizeFontIdentity(name: String): String =
