@@ -581,6 +581,61 @@ class PdfCraftNativeTextEditEngineInstrumentedTest {
         }
     }
 
+    @Test
+    fun deletingRepeatedNativeTextRemovesOnlyTheTappedOccurrence() = runBlocking {
+        val source = File(context.cacheDir, "pdfcraft-repeated-delete-source-${System.nanoTime()}.pdf")
+        PDDocument().use { document ->
+            val page = PDPage(PDRectangle(420f, 600f))
+            document.addPage(page)
+            PDPageContentStream(document, page).use { stream ->
+                stream.beginText()
+                stream.setFont(PDType1Font.HELVETICA, 14f)
+                stream.newLineAtOffset(48f, 520f)
+                stream.showText("Repeat")
+                stream.endText()
+                stream.beginText()
+                stream.setFont(PDType1Font.HELVETICA, 14f)
+                stream.newLineAtOffset(48f, 300f)
+                stream.showText("Repeat")
+                stream.endText()
+            }
+            document.save(source)
+        }
+
+        val tappedBounds = findOccurrenceBounds(source, "Repeat", occurrence = 1)
+        val output = engine.replaceText(
+            sourceUri = Uri.fromFile(source),
+            pageIndex = 0,
+            oldText = "Repeat",
+            newText = "",
+            outputFileName = "pdfcraft-repeated-native-delete-test.pdf",
+            selectionBounds = tappedBounds
+        )
+        PDDocument.load(output).use { edited ->
+            val extracted = PDFTextStripper().getText(edited)
+            assertEquals("Only the untapped occurrence should remain", 1, extracted.split("Repeat").size - 1)
+        }
+    }
+
+    @Test
+    fun deletingRepeatedWordInsideOneTextObjectRemovesOnlyTheTappedOccurrence() = runBlocking {
+        val source = createPdf("Repeat and Repeat")
+        val tappedBounds = findOccurrenceBounds(source, "Repeat", occurrence = 1)
+        val output = engine.replaceText(
+            sourceUri = Uri.fromFile(source),
+            pageIndex = 0,
+            oldText = "Repeat",
+            newText = "",
+            outputFileName = "pdfcraft-repeated-same-object-delete-test.pdf",
+            selectionBounds = tappedBounds
+        )
+        PDDocument.load(output).use { edited ->
+            val extracted = PDFTextStripper().getText(edited)
+            assertTrue("The first identical word must remain", extracted.contains("Repeat and"))
+            assertFalse("The second occurrence must be removed", extracted.contains("Repeat and Repeat"))
+        }
+    }
+
     private fun normalizeFontIdentityForTest(name: String): String =
         name.substringAfterLast('+').lowercase().filter { it.isLetterOrDigit() }
 
