@@ -163,6 +163,11 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
             val target = candidates.single()
             val selectedRange = target.match!!.range
             val replacementParagraph = target.originalText.replaceRange(selectedRange, newText)
+            val sourceFonts = execute(
+                session,
+                "text_fonts",
+                JSONObject().put("doc", documentId).put("page", pageNumber)
+            ).optJSONArray("fonts") ?: JSONArray()
             val ranges = selectedRunStyleRanges(
                 sourcePdf = cacheInput,
                 pageIndex = pageIndex,
@@ -171,7 +176,11 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
                 selectedStart = selectedRange.first,
                 selectedEndExclusive = selectedRange.last + 1,
                 replacementText = newText,
-                selectionBounds = selectionBounds
+                selectionBounds = selectionBounds,
+                sourceFonts = sourceFonts,
+                session = session,
+                documentId = documentId,
+                pageNumber = pageNumber
             )
             // Preview and Apply receive the same explicit style range. This matters when the
             // selected run starts after a space owned by a differently styled preceding run.
@@ -248,7 +257,8 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
      * PdfCraft preserves unchanged source runs automatically. A changed run normally inherits
      * the character immediately before the edit; when a selection begins after a space in another
      * style, that default is wrong. Add an explicit range for the replacement when the entire
-     * selection belongs to one supported standard-font run.
+     * selection belongs to one source-font run. Embedded source faces are selected by their
+     * original PDF resource, not substituted with a generic standard family.
      */
     private fun selectedRunStyleRanges(
         sourcePdf: File,
@@ -258,7 +268,11 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
         selectedStart: Int,
         selectedEndExclusive: Int,
         replacementText: String,
-        selectionBounds: RectF?
+        selectionBounds: RectF?,
+        sourceFonts: JSONArray,
+        session: MobileSession,
+        documentId: Long,
+        pageNumber: Int
     ): JSONArray {
         data class Glyph(
             val text: String, val fontName: String, val fontSize: Float,
@@ -318,9 +332,160 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
         val endByte = startByte + replacementText.toByteArray(Charsets.UTF_8).size
         if (selectedEndExclusive <= selectedStart || startByte >= endByte) return JSONArray()
         val style = JSONObject().put("range", JSONArray().put(startByte).put(endByte)).put("size", sourceSize)
-        if (family != null) style.put("font", family).put("bold", bold).put("italic", italic)
+        // PdfCraft's validated text_fonts catalogue intentionally lists only embedded
+        // sfnt programs it can safely shape. Some valid PDF source fonts (including Type0
+        // resources produced by PDFBox) may be omitted from that catalogue. The source page
+        // resource is still a valid font_resource for text_edit, so resolve the exact PDF
+        // resource by its BaseFont name before falling back to a generic standard family.
+        val fullFaceResource = importMatchingFullFace(
+            session = session,
+            documentId = documentId,
+            pageNumber = pageNumber,
+            sourceFontName = sourceFont
+        )
+        // A subset resource cannot encode glyphs absent from its embedded program.
+        // Prefer the exact matching full face for the changed run; unchanged source runs
+        // remain untouched by PdfCraft. The exported PDF may use the non-subset face name
+        // (Roboto-Regular rather than AAADMC+Roboto-Regular), but it is the same family.
+        // Fall back to the source resource only when no matching full face was imported.
+        val sourceResource = fullFaceResource
+            ?: matchingEmbeddedFontResource(sourceFonts, sourceFont)
+            ?: matchingPdfFontResource(sourcePdf, pageIndex, sourceFont)
+        android.util.Log.d(
+            "PdfFontMatch",
+            "sourceFont=$sourceFont fonts=$sourceFonts matchedResource=$sourceResource"
+        )
+        if (sourceResource != null) {
+            style.put("font_resource", sourceResource)
+        } else if (family != null) {
+            // Base-14 fonts are not embedded in the PDF; keep the existing standard-family
+            // mapping as a compatibility fallback for those resources.
+            style.put("font", family).put("bold", bold).put("italic", italic)
+        }
         return JSONArray().put(style)
     }
+
+    /**
+     * A PDF subset may not contain glyphs needed by newly inserted text. Discover an
+     * openly licensed full installed face with the same family and register it in the
+     * document; PdfCraft then completes the source subset without changing its identity.
+     */
+    private fun importMatchingFullFace(
+        session: MobileSession,
+        documentId: Long,
+        pageNumber: Int,
+        sourceFontName: String
+    ): String? {
+        val wanted = normalizeFontIdentity(sourceFontName)
+        if (wanted.isEmpty()) return null
+        return try {
+            val discovered = execute(session, "text_font_files", JSONObject())
+                .optJSONArray("fonts")
+            if (discovered == null) {
+                android.util.Log.w("PdfFontMatch", "text_font_files returned no fonts array for source=$sourceFontName")
+                return null
+            }
+            val candidates = (0 until discovered.length()).mapNotNull { discovered.optJSONObject(it) }
+            android.util.Log.d(
+                "PdfFontMatch",
+                "font discovery count=${candidates.size}; wanted=$wanted; entries=" +
+                    candidates.joinToString { font ->
+                        "${font.optString("font")}/${font.optString("family")}@${font.optString("path")}"
+                    }
+            )
+            val candidate = candidates.firstOrNull { font ->
+                val identity = normalizeFontIdentity(font.optString("font").ifBlank { font.optString("family") })
+                identity == wanted
+            }
+            // Android's system Roboto files are directly readable by the app but are not
+            // necessarily included in PdfCraft's embeddable-font discovery catalogue.
+            // Use only exact, known face-name mappings; never substitute a different face.
+            val discoveredPath = candidate?.optString("path")?.takeIf { it.isNotBlank() }
+            val path = discoveredPath ?: knownAndroidSystemFontPath(sourceFontName)
+            if (path == null) {
+                android.util.Log.w("PdfFontMatch", "no full-face candidate or exact Android system face matched source=$sourceFontName wanted=$wanted")
+                return null
+            }
+            if (candidate == null) {
+                android.util.Log.d("PdfFontMatch", "using exact Android system font path=$path for source=$sourceFontName")
+            }
+            val imported = execute(
+                session,
+                "text_font_import",
+                JSONObject().put("doc", documentId).put("page", pageNumber).put("path", path)
+            )
+            val resource = imported.optString("resource").takeIf { it.isNotBlank() }
+            android.util.Log.d("PdfFontMatch", "font import path=$path response=$imported resource=$resource")
+            resource
+        } catch (error: Exception) {
+            android.util.Log.e("PdfFontMatch", "full-face discovery/import failed for source=$sourceFontName", error)
+            null
+        }
+    }
+
+    /**
+     * Resolve the original page font resource directly from the PDF when PdfCraft's
+     * validated sfnt catalogue omits a source face. The returned resource key is the same
+     * page-level key accepted by text_edit.font_resource; no font is synthesized or substituted.
+     */
+    private fun matchingPdfFontResource(sourcePdf: File, pageIndex: Int, sourceFontName: String): String? {
+        val wanted = normalizeFontIdentity(sourceFontName)
+        if (wanted.isEmpty()) return null
+        return runCatching {
+            com.tom_roush.pdfbox.pdmodel.PDDocument.load(sourcePdf).use { document ->
+                val resources = document.getPage(pageIndex).resources ?: return@use null
+                resources.fontNames.firstNotNullOfOrNull { resourceName ->
+                    val font = runCatching { resources.getFont(resourceName) }.getOrNull() ?: return@firstNotNullOfOrNull null
+                    val face = safePdfFontName { font.name }
+                    resourceName.name.takeIf { normalizeFontIdentity(face) == wanted }
+                }
+            }
+        }.getOrNull()
+    }
+
+    private fun matchingEmbeddedFontResource(fonts: JSONArray, sourceFontName: String): String? {
+        val wanted = normalizeFontIdentity(sourceFontName)
+        if (wanted.isEmpty()) return null
+        for (index in 0 until fonts.length()) {
+            val font = fonts.optJSONObject(index) ?: continue
+            if (font.optBoolean("preview_only", false)) continue
+            // PdfCraft's text_fonts catalogue names the PDF face as "face"
+            // (for example "Roboto-Regular"), not the automation/UI "font" label.
+            // Accept the documented face field first, retaining aliases for older bindings.
+            val faceNames = listOf(
+                font.optString("face"),
+                font.optString("font"),
+                font.optString("font_name"),
+                font.optString("name")
+            ).filter { it.isNotBlank() }
+            val resource = font.optString("resource").ifBlank { font.optString("font_resource") }
+            android.util.Log.d(
+                "PdfFontMatch",
+                "candidateFaces=$faceNames resource=$resource wanted=$wanted previewOnly=${font.optBoolean("preview_only", false)}"
+            )
+            if (faceNames.any { normalizeFontIdentity(it) == wanted } && resource.isNotBlank()) return resource
+        }
+        return null
+    }
+
+    /**
+     * Resolve only exact Android Roboto faces. This is a fallback for devices where
+     * text_font_files does not enumerate /system/fonts, not a generic font substitution.
+     */
+    private fun knownAndroidSystemFontPath(sourceFontName: String): String? {
+        val identity = normalizeFontIdentity(sourceFontName)
+        val fileName = when (identity) {
+            "robotoregular" -> "Roboto-Regular.ttf"
+            "robotobold" -> "Roboto-Bold.ttf"
+            "robotoitalic" -> "Roboto-Italic.ttf"
+            "robotobolditalic" -> "Roboto-BoldItalic.ttf"
+            else -> return null
+        }
+        return File("/system/fonts", fileName).takeIf { it.isFile }?.absolutePath
+    }
+
+    private fun normalizeFontIdentity(name: String): String =
+        name.substringAfterLast('+').lowercase().filter { it.isLetterOrDigit() }
 
     /**
      * When the same single word occurs more than once inside one paragraph, map the tapped
