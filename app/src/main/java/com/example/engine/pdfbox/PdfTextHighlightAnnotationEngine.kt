@@ -68,6 +68,10 @@ class PdfTextHighlightAnnotationEngine(private val context: Context) {
         document: PDDocument,
         highlightsByPage: Map<Int, List<PdfTextHighlight>>
     ) = withContext(Dispatchers.IO) {
+        for (pageIndex in 0 until document.numberOfPages) {
+            val annotations = document.getPage(pageIndex).annotations
+            annotations.removeAll { it is PDAnnotationTextMarkup && it.subtype == PDAnnotationTextMarkup.SUB_TYPE_HIGHLIGHT }
+        }
         highlightsByPage.toSortedMap().forEach { (pageIndex, highlights) ->
             require(pageIndex in 0 until document.numberOfPages) {
                 "A highlight refers to a page that no longer exists."
