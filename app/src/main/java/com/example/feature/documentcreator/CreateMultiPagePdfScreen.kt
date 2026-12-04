@@ -680,9 +680,6 @@ fun CreateMultiPagePdfScreen(
                                     .border(1.dp, Color.White, CircleShape)
                                     .pointerInput(element.id, scaleFactor) {
                                         detectDragGestures(
-                                            onDragStart = { isElementInteractionActive = true },
-                                            onDragEnd = { isElementInteractionActive = false },
-                                            onDragCancel = { isElementInteractionActive = false },
                                             onDrag = { change, dragAmount ->
                                                 change.consume()
                                                 val list = pageElementsMap[currentPageIndex] ?: return@detectDragGestures
