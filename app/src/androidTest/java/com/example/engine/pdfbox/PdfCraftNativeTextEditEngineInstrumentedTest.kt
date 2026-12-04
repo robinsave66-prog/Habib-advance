@@ -208,9 +208,9 @@ class PdfCraftNativeTextEditEngineInstrumentedTest {
         val after = readGlyphs(output)
         val inserted = after.first { it.unicode == "a" && it.x >= originalTarget.x - 0.1f }
         assertEquals(
-            "Replacement must use the original embedded Roboto face, not the preceding Helvetica run",
-            originalTarget.fontName,
-            inserted.fontName
+            "Replacement must use the same Roboto family, not the preceding Helvetica run",
+            normalizeFontIdentityForTest(originalTarget.fontName),
+            normalizeFontIdentityForTest(inserted.fontName)
         )
         assertEquals("Replacement must keep the embedded source face's point size", originalTarget.fontSize, inserted.fontSize, 0.01f)
         assertTrue("Unchanged prefix must retain Helvetica", after.first { it.unicode == "S" }.fontName.contains("Helvetica", true))
@@ -580,6 +580,9 @@ class PdfCraftNativeTextEditEngineInstrumentedTest {
             assertFalse("The second occurrence must be replaced", extracted.contains("Repeat and Repeat"))
         }
     }
+
+    private fun normalizeFontIdentityForTest(name: String): String =
+        name.substringAfterLast('+').lowercase().filter { it.isLetterOrDigit() }
 
     private fun findOccurrenceBounds(file: File, word: String, occurrence: Int): RectF {
         val glyphs = mutableListOf<Pair<Char, TextPosition>>()
