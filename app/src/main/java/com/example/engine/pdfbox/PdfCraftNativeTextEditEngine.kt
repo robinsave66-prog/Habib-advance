@@ -52,7 +52,8 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
                 pageIndex = pageIndex,
                 oldText = oldText,
                 newText = "",
-                outputFileName = outputFileName
+                outputFileName = outputFileName,
+                selectionBounds = selectionBounds
             )
         }
 
