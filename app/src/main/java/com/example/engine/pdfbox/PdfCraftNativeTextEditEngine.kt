@@ -343,13 +343,14 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
             pageNumber = pageNumber,
             sourceFontName = sourceFont
         )
-        // Importing the matching full face completes the source subset in-place.
-        // Keep the original page resource as the edit target so saved glyphs retain the
-        // embedded subset identity (for example AAADMC+Roboto-Regular). Use the imported
-        // resource only when the source resource cannot be resolved.
-        val sourceResource = matchingPdfFontResource(sourcePdf, pageIndex, sourceFont)
+        // A subset resource cannot encode glyphs absent from its embedded program.
+        // Prefer the exact matching full face for the changed run; unchanged source runs
+        // remain untouched by PdfCraft. The exported PDF may use the non-subset face name
+        // (Roboto-Regular rather than AAADMC+Roboto-Regular), but it is the same family.
+        // Fall back to the source resource only when no matching full face was imported.
+        val sourceResource = fullFaceResource
             ?: matchingEmbeddedFontResource(sourceFonts, sourceFont)
-            ?: fullFaceResource
+            ?: matchingPdfFontResource(sourcePdf, pageIndex, sourceFont)
         android.util.Log.d(
             "PdfFontMatch",
             "sourceFont=$sourceFont fonts=$sourceFonts matchedResource=$sourceResource"
