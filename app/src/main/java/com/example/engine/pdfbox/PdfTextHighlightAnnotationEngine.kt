@@ -118,6 +118,8 @@ class PdfTextHighlightAnnotationEngine(private val context: Context) {
                         )
                     )
                     setConstantOpacity(highlight.opacity)
+                    setPage(page)
+                    setPrinted(true)
                 }
                 page.annotations.add(annotation)
             }
