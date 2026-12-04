@@ -9,6 +9,16 @@ import android.os.ParcelFileDescriptor
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.cos.COSArray
+import com.tom_roush.pdfbox.cos.COSDictionary
+import com.tom_roush.pdfbox.cos.COSFloat
+import com.tom_roush.pdfbox.cos.COSInteger
+import com.tom_roush.pdfbox.cos.COSName
+import com.tom_roush.pdfbox.cos.COSString
+import com.tom_roush.pdfbox.contentstream.operator.Operator
+import com.tom_roush.pdfbox.pdfwriter.ContentStreamWriter
+import com.tom_roush.pdfbox.pdmodel.common.PDStream
+import com.tom_roush.pdfbox.pdmodel.font.PDType3Font
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
@@ -634,6 +644,99 @@ class PdfCraftNativeTextEditEngineInstrumentedTest {
             assertTrue("The first identical word must remain", extracted.contains("Repeat and"))
             assertFalse("The second occurrence must be removed", extracted.contains("Repeat and Repeat"))
         }
+    }
+
+    @Test
+    fun deletesAppGeneratedType3TextUsingItsToUnicodeMapping() = runBlocking {
+        val source = createType3PdfForDeletion("Repeat")
+        val output = PdfNativeTextEditEngine(context).replaceText(
+            sourceUri = Uri.fromFile(source),
+            pageIndex = 0,
+            oldText = "Repeat",
+            newText = "",
+            outputFileName = "pdfcraft-type3-delete-test.pdf"
+        )
+        PDDocument.load(output).use { edited ->
+            val extracted = PDFTextStripper().getText(edited)
+            assertFalse("The selected Type 3 glyph must be deleted", extracted.contains("Repeat"))
+        }
+    }
+
+    private fun createType3PdfForDeletion(unicodeText: String): File {
+        val source = File(context.cacheDir, "pdfcraft-type3-delete-source-\${System.nanoTime()}.pdf")
+        PDDocument().use { document ->
+            val page = PDPage(PDRectangle(420f, 600f))
+            document.addPage(page)
+            val fontName = COSName.getPDFName("FType3")
+            val charProc = PDStream(document).apply {
+                createOutputStream().use { it.write("1 0 0 0 500 700 d1".toByteArray(Charsets.US_ASCII)) }
+            }
+            val charProcs = COSDictionary().apply {
+                setItem(COSName.getPDFName("g1"), charProc.cosObject)
+            }
+            val encoding = COSDictionary().apply {
+                setItem(COSName.TYPE, COSName.getPDFName("Encoding"))
+                setItem(COSName.DIFFERENCES, COSArray().apply {
+                    add(COSInteger.get(1))
+                    add(COSName.getPDFName("g1"))
+                })
+            }
+            val unicodeHex = unicodeText.map { it.code.toString(16).padStart(4, '0') }.joinToString("").uppercase()
+            val cmap = """
+                /CIDInit /ProcSet findresource begin
+                12 dict begin
+                begincmap
+                /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
+                /CMapName /Adobe-Identity-UCS def
+                /CMapType 2 def
+                1 begincodespacerange
+                <00> <FF>
+                endcodespacerange
+                1 beginbfchar
+                <01> <$unicodeHex>
+                endbfchar
+                endcmap
+                CMapName currentdict /CMap defineresource pop
+                end end
+            """.trimIndent()
+            val toUnicode = PDStream(document).apply {
+                createOutputStream().use { it.write(cmap.toByteArray(Charsets.US_ASCII)) }
+            }
+            val fontDictionary = COSDictionary().apply {
+                setItem(COSName.TYPE, COSName.FONT)
+                setItem(COSName.SUBTYPE, COSName.getPDFName("Type3"))
+                setItem(COSName.getPDFName("Name"), fontName)
+                setItem(COSName.FIRST_CHAR, COSInteger.get(1))
+                setItem(COSName.LAST_CHAR, COSInteger.get(1))
+                setItem(COSName.getPDFName("Widths"), COSArray().apply { add(COSFloat(500f)) })
+                setItem(COSName.getPDFName("FontBBox"), COSArray().apply {
+                    add(COSFloat(0f)); add(COSFloat(0f)); add(COSFloat(500f)); add(COSFloat(700f))
+                })
+                setItem(COSName.getPDFName("FontMatrix"), COSArray().apply {
+                    add(COSFloat(0.001f)); add(COSFloat(0f)); add(COSFloat(0f))
+                    add(COSFloat(0.001f)); add(COSFloat(0f)); add(COSFloat(0f))
+                })
+                setItem(COSName.getPDFName("Encoding"), encoding)
+                setItem(COSName.getPDFName("CharProcs"), charProcs)
+                setItem(COSName.getPDFName("ToUnicode"), toUnicode.cosObject)
+            }
+            page.resources = PDResources().apply {
+                put(fontName, PDType3Font(fontDictionary))
+            }
+            val pageStream = PDStream(document)
+            pageStream.createOutputStream().use { stream ->
+                ContentStreamWriter(stream).writeTokens(listOf(
+                    Operator.getOperator("BT"),
+                    fontName, COSFloat(12f), Operator.getOperator("Tf"),
+                    COSFloat(40f), COSFloat(540f), Operator.getOperator("Td"),
+                    COSString(byteArrayOf(1)), Operator.getOperator("Tj"),
+                    Operator.getOperator("ET")
+                ))
+            }
+            page.setContents(pageStream)
+            document.save(source)
+        }
+        return source
     }
 
     private fun normalizeFontIdentityForTest(name: String): String =

@@ -16,6 +16,7 @@ import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.common.PDStream
 import com.tom_roush.pdfbox.pdmodel.font.PDFont
 import com.tom_roush.pdfbox.pdmodel.font.PDType0Font
+import com.tom_roush.pdfbox.pdmodel.font.PDType3Font
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
@@ -49,13 +50,16 @@ class PdfNativeTextEditEngine(private val context: Context) {
     ): File = withContext(Dispatchers.IO) {
         require(pageIndex >= 0) { "Page index cannot be negative." }
         require(oldText.isNotBlank()) { "Select some existing PDF text first." }
-        val bengaliEdit = containsBengali(oldText) || containsBengali(newText)
+        val hasBengaliText = containsBengali(oldText) || containsBengali(newText)
+        // Empty replacement is deletion, not Bengali text insertion. Route deletion through
+        // the original content-stream path so app-generated Type 3 Bengali glyphs can be removed.
+        val bengaliEdit = hasBengaliText && newText.isNotEmpty()
         if (bengaliEdit) {
             require(containsBengali(oldText) && containsBengali(newText)) {
                 "Bengali native editing requires Bengali text in both the selected phrase and replacement."
             }
-        } else {
-            require(isSupportedSimpleText(oldText) && (newText.isEmpty() || isSupportedSimpleText(newText))) {
+        } else if (newText.isNotEmpty()) {
+            require(isSupportedSimpleText(oldText) && isSupportedSimpleText(newText)) {
                 "This native-edit mode supports simple Latin text and punctuation."
             }
         }
@@ -107,9 +111,14 @@ class PdfNativeTextEditEngine(private val context: Context) {
                         ?: throw IllegalArgumentException("The selected text has no supported active PDF font.")
                     require(activeFontSize > 0f) { "The selected text has an invalid font size." }
                     fun textAdvance(value: String): Float {
-                        val glyphAdvance = font.getStringWidth(value) * activeFontSize / 1000f
+                        val glyphWidth = if (font is PDType3Font) {
+                            type3CodesForText(font, value).sumOf { code -> font.getWidth(code).toDouble() }.toFloat()
+                        } else {
+                            font.getStringWidth(value)
+                        }
+                        val glyphAdvance = glyphWidth * activeFontSize / 1000f
                         val characterAdvance = characterSpacing * value.codePointCount(0, value.length)
-                        val wordAdvance = if (font is PDType0Font) 0f
+                        val wordAdvance = if (font is PDType0Font || font is PDType3Font) 0f
                             else wordSpacing * value.count { it == ' ' }
                         return glyphAdvance + characterAdvance + wordAdvance
                     }
@@ -126,16 +135,16 @@ class PdfNativeTextEditEngine(private val context: Context) {
                     adjustments.filter { it.first <= first }.forEach { (position, number) ->
                         val safePosition = position.coerceIn(prefixCursor, first)
                         if (safePosition > prefixCursor) {
-                            replacement.add(COSString(font.encode(decoded.substring(prefixCursor, safePosition))))
+                            replacement.add(COSString(encodeText(font, decoded.substring(prefixCursor, safePosition))))
                         }
                         replacement.add(number)
                         prefixCursor = safePosition
                     }
                     if (first > prefixCursor) {
-                        replacement.add(COSString(font.encode(decoded.substring(prefixCursor, first))))
+                        replacement.add(COSString(encodeText(font, decoded.substring(prefixCursor, first))))
                     }
 
-                    if (newText.isNotEmpty()) replacement.add(COSString(font.encode(newText)))
+                    if (newText.isNotEmpty()) replacement.add(COSString(encodeText(font, newText)))
                     adjustments.filter { it.first > first && it.first <= end }
                         .forEach { replacement.add(it.second) }
                     if (kotlin.math.abs(advanceCorrection) > 0.01f) {
@@ -146,13 +155,13 @@ class PdfNativeTextEditEngine(private val context: Context) {
                     adjustments.filter { it.first > end }.forEach { (position, number) ->
                         val safePosition = position.coerceIn(suffixCursor, decoded.length)
                         if (safePosition > suffixCursor) {
-                            replacement.add(COSString(font.encode(decoded.substring(suffixCursor, safePosition))))
+                            replacement.add(COSString(encodeText(font, decoded.substring(suffixCursor, safePosition))))
                         }
                         replacement.add(number)
                         suffixCursor = safePosition
                     }
                     if (suffixCursor < decoded.length) {
-                        replacement.add(COSString(font.encode(decoded.substring(suffixCursor))))
+                        replacement.add(COSString(encodeText(font, decoded.substring(suffixCursor))))
                     }
                     replacements += 1
                     return replacement
@@ -328,6 +337,36 @@ class PdfNativeTextEditEngine(private val context: Context) {
         if (ranked.isEmpty()) return if (matches.size == 1) 0 else null
         if (ranked.size > 1 && kotlin.math.abs(ranked[0].second - ranked[1].second) < 0.5f) return null
         return ranked.first().first
+    }
+
+    /**
+     * PDFBox deliberately does not implement PDFont.encode for Type 3 fonts. Their byte codes
+     * are defined by the font's ToUnicode CMap, so reverse that map for characters already
+     * represented by the source glyphs. This supports safe deletion/prefix/suffix preservation
+     * without inventing glyphs or changing the source font.
+     */
+    private fun type3CodesForText(font: PDType3Font, text: String): List<Int> {
+        if (text.isEmpty()) return emptyList()
+        val unicodeByCode = (0..255).mapNotNull { code ->
+            val unicode = runCatching { font.toUnicode(code) }.getOrNull()
+            unicode?.takeIf { it.isNotEmpty() }?.let { code to it }
+        }.sortedByDescending { it.second.length }
+        val result = ArrayList<Int>()
+        var offset = 0
+        while (offset < text.length) {
+            val match = unicodeByCode.firstOrNull { (_, unicode) -> text.startsWith(unicode, offset) }
+                ?: throw IllegalArgumentException(
+                    "The Type 3 font has no existing glyph mapping for the selected text. The PDF was not changed."
+                )
+            result += match.first
+            offset += match.second.length
+        }
+        return result
+    }
+
+    private fun encodeText(font: PDFont, text: String): ByteArray {
+        if (font !is PDType3Font) return font.encode(text)
+        return type3CodesForText(font, text).map { it.toByte() }.toByteArray()
     }
 
     /** Decode each PDF character code through the active font's encoding/ToUnicode map.

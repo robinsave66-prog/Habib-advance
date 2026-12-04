@@ -610,10 +610,34 @@ class PdfTextEditEngine(context: Context) {
         outputFileName: String,
         selectionBounds: RectF? = null
     ): File {
-        return if (Build.VERSION.SDK_INT >= 29) {
+        if (Build.VERSION.SDK_INT < 29) {
+            return pdfBoxFallback.replaceText(sourceUri, pageIndex, oldText, newText, outputFileName, selectionBounds)
+        }
+        return try {
             pdfCraft.replaceText(sourceUri, pageIndex, oldText, newText, outputFileName, selectionBounds)
-        } else {
-            pdfBoxFallback.replaceText(sourceUri, pageIndex, oldText, newText, outputFileName)
+        } catch (engineError: Exception) {
+            val message = engineError.message.orEmpty().lowercase()
+            val canUseNativeFallback = selectionBounds != null && (
+                message.contains("tapped text position could not be matched") ||
+                    message.contains("not implemented: type3")
+                )
+            if (!canUseNativeFallback) throw engineError
+            try {
+                // PdfCraft's paragraph layer can reject valid PDFs whose text is split into
+                // positioned runs, and its Type 3 encoder cannot write existing source glyphs.
+                // The PDFBox path edits the original Tj/TJ operands using the actual tap bounds.
+                pdfBoxFallback.replaceText(
+                    sourceUri = sourceUri,
+                    pageIndex = pageIndex,
+                    oldText = oldText,
+                    newText = newText,
+                    outputFileName = outputFileName,
+                    selectionBounds = selectionBounds
+                )
+            } catch (fallbackError: Exception) {
+                fallbackError.addSuppressed(engineError)
+                throw fallbackError
+            }
         }
     }
 }
