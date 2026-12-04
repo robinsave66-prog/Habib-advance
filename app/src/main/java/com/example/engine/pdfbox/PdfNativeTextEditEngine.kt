@@ -1,6 +1,7 @@
 package com.example.engine.pdfbox
 
 import android.content.Context
+import android.graphics.RectF
 import android.net.Uri
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.cos.COSArray
@@ -43,7 +44,8 @@ class PdfNativeTextEditEngine(private val context: Context) {
         pageIndex: Int,
         oldText: String,
         newText: String,
-        outputFileName: String
+        outputFileName: String,
+        selectionBounds: RectF? = null
     ): File = withContext(Dispatchers.IO) {
         require(pageIndex >= 0) { "Page index cannot be negative." }
         require(oldText.isNotBlank()) { "Select some existing PDF text first." }
@@ -82,20 +84,28 @@ class PdfNativeTextEditEngine(private val context: Context) {
                 var characterSpacing = 0f
                 var wordSpacing = 0f
                 var replacements = 0
+                var occurrenceCursor = 0
+                val selectedOccurrence = selectionBounds?.let {
+                    findSelectedOccurrenceIndex(source, pageIndex, oldText, it)
+                }
+                if (selectionBounds != null && selectedOccurrence == null) {
+                    throw IllegalArgumentException("The selected text position could not be matched to one exact PDF text occurrence. Select the text again more precisely.")
+                }
 
                 fun replaceOperand(
                     decoded: String,
+                    first: Int,
                     adjustments: List<Pair<Int, COSNumber>> = emptyList()
                 ): COSArray? {
-                    val first = decoded.indexOf(oldText)
-                    if (first < 0) return null
+                    if (first < 0 || first + oldText.length > decoded.length) return null
+                    if (selectedOccurrence == null) {
+                        require(decoded.indexOf(oldText, first + oldText.length) < 0) {
+                            "The selected text occurs more than once in one PDF text object. Select the text again with its position."
+                        }
+                    }
                     val font = activeFont
                         ?: throw IllegalArgumentException("The selected text has no supported active PDF font.")
                     require(activeFontSize > 0f) { "The selected text has an invalid font size." }
-                    require(decoded.indexOf(oldText, first + oldText.length) < 0) {
-                        "The selected text occurs more than once in one PDF text object. Select a more specific phrase."
-                    }
-
                     fun textAdvance(value: String): Float {
                         val glyphAdvance = font.getStringWidth(value) * activeFontSize / 1000f
                         val characterAdvance = characterSpacing * value.codePointCount(0, value.length)
@@ -168,9 +178,18 @@ class PdfNativeTextEditEngine(private val context: Context) {
                                 val operandIndex = index - 1
                                 val string = tokens.getOrNull(operandIndex) as? COSString
                                 if (string != null) {
-                                    replaceOperand(decodeText(string, activeFont ?: throw IllegalArgumentException("The selected text has no active PDF font.")))?.let {
-                                        tokens[operandIndex] = it
-                                        tokens[index] = Operator.getOperator("TJ")
+                                    val decoded = decodeText(string, activeFont ?: throw IllegalArgumentException("The selected text has no active PDF font."))
+                                    var match = decoded.indexOf(oldText)
+                                    while (match >= 0) {
+                                        val currentOccurrence = occurrenceCursor++
+                                        if (selectedOccurrence == null || currentOccurrence == selectedOccurrence) {
+                                            replaceOperand(decoded, match)?.let {
+                                                tokens[operandIndex] = it
+                                                tokens[index] = Operator.getOperator("TJ")
+                                            }
+                                            break
+                                        }
+                                        match = decoded.indexOf(oldText, match + oldText.length)
                                     }
                                 }
                             }
@@ -206,14 +225,20 @@ class PdfNativeTextEditEngine(private val context: Context) {
                                             itemIndex++
                                         }
 
-                                        val first = combined.indexOf(oldText)
-                                        if (first >= 0) {
-                                            val end = first + oldText.length
-                                            val updated = replaceOperand(combined.toString(), adjustments)
-                                            if (updated != null) {
-                                                for (replacementIndex in 0 until updated.size()) {
-                                                    rewrittenArray.add(updated.getObject(replacementIndex))
-                                                }
+                                        val combinedText = combined.toString()
+                                        var first = combinedText.indexOf(oldText)
+                                        var updated: COSArray? = null
+                                        while (first >= 0) {
+                                            val currentOccurrence = occurrenceCursor++
+                                            if (selectedOccurrence == null || currentOccurrence == selectedOccurrence) {
+                                                updated = replaceOperand(combinedText, first, adjustments)
+                                                break
+                                            }
+                                            first = combinedText.indexOf(oldText, first + oldText.length)
+                                        }
+                                        if (updated != null) {
+                                            for (replacementIndex in 0 until updated.size()) {
+                                                rewrittenArray.add(updated.getObject(replacementIndex))
                                             }
                                         } else {
                                             for (originalIndex in groupStart until itemIndex) {
@@ -250,6 +275,59 @@ class PdfNativeTextEditEngine(private val context: Context) {
         } finally {
             source.delete()
         }
+    }
+
+    /**
+     * Resolve the selected occurrence by glyph geometry, returning its zero-based occurrence
+     * ordinal in PDF text extraction order. If geometry is ambiguous or cannot be mapped, fail
+     * closed instead of deleting a different repeated word.
+     */
+    private fun findSelectedOccurrenceIndex(
+        source: File,
+        pageIndex: Int,
+        selectedText: String,
+        selection: RectF
+    ): Int? {
+        data class PositionedChar(val value: Char, val position: com.tom_roush.pdfbox.text.TextPosition)
+        val glyphs = ArrayList<PositionedChar>()
+        PDDocument.load(source).use { document ->
+            val stripper = object : com.tom_roush.pdfbox.text.PDFTextStripper() {
+                override fun processTextPosition(position: com.tom_roush.pdfbox.text.TextPosition) {
+                    position.unicode.orEmpty().forEach { glyphs += PositionedChar(it, position) }
+                    super.processTextPosition(position)
+                }
+            }
+            stripper.startPage = pageIndex + 1
+            stripper.endPage = pageIndex + 1
+            stripper.getText(document)
+        }
+        if (selectedText.isEmpty() || glyphs.size < selectedText.length) return null
+        val matches = ArrayList<Pair<Int, RectF>>()
+        for (start in 0..(glyphs.size - selectedText.length)) {
+            if (!selectedText.indices.all { glyphs[start + it].value == selectedText[it] }) continue
+            val positions = glyphs.subList(start, start + selectedText.length).map { it.position }
+            val bounds = RectF(
+                positions.minOf { it.xDirAdj },
+                positions.minOf { it.yDirAdj - it.heightDir },
+                positions.maxOf { it.xDirAdj + it.widthDirAdj },
+                positions.maxOf { it.yDirAdj }
+            )
+            matches += start to bounds
+        }
+        if (matches.isEmpty()) return null
+        val ranked = matches.mapIndexedNotNull { occurrence, (_, bounds) ->
+            val intersects = RectF.intersects(bounds, selection) ||
+                bounds.contains(selection.centerX(), selection.centerY()) ||
+                selection.contains(bounds.centerX(), bounds.centerY())
+            if (!intersects) null else {
+                val distance = kotlin.math.abs(bounds.centerX() - selection.centerX()) +
+                    kotlin.math.abs(bounds.centerY() - selection.centerY())
+                occurrence to distance
+            }
+        }.sortedBy { it.second }
+        if (ranked.isEmpty()) return if (matches.size == 1) 0 else null
+        if (ranked.size > 1 && kotlin.math.abs(ranked[0].second - ranked[1].second) < 0.5f) return null
+        return ranked.first().first
     }
 
     /** Decode each PDF character code through the active font's encoding/ToUnicode map.
