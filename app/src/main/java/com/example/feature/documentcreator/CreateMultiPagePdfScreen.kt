@@ -79,6 +79,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -166,7 +167,7 @@ fun CreateMultiPagePdfScreen(
     val imagePreviewCache = remember { mutableStateMapOf<String, Bitmap>() }
 
     var selectedElementId by remember { mutableStateOf<String?>(null) }
-    var isElementInteractionActive by remember { mutableStateOf(false) }
+    val selectedElementIdState = rememberUpdatedState(selectedElementId)
 
     // Canvas Zoom & Pan
     var zoomScale by remember { mutableFloatStateOf(1.0f) }
@@ -466,10 +467,14 @@ fun CreateMultiPagePdfScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .background(Color(0xFFE2E8F0))
-                .pointerInput(isElementInteractionActive) {
-                    if (!isElementInteractionActive) {
-                        detectTransformGestures { _, pan, zoom, _ ->
+                .pointerInput(Unit) {
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        // Keep pinch-to-zoom available, but a one-finger gesture must
+                        // belong to a selected text/image element, not the page canvas.
+                        if (zoom != 1f) {
                             zoomScale = (zoomScale * zoom).coerceIn(0.8f, 3.5f)
+                        }
+                        if (selectedElementIdState.value == null) {
                             val maxPan = 450f * zoomScale
                             panOffsetX = (panOffsetX + pan.x).coerceIn(-maxPan, maxPan)
                             panOffsetY = (panOffsetY + pan.y).coerceIn(-maxPan, maxPan)
@@ -555,11 +560,8 @@ fun CreateMultiPagePdfScreen(
                             .pointerInput(element.id, scaleFactor) {
                                 detectDragGestures(
                                     onDragStart = {
-                                        isElementInteractionActive = true
                                         selectedElementId = element.id
                                     },
-                                    onDragEnd = { isElementInteractionActive = false },
-                                    onDragCancel = { isElementInteractionActive = false },
                                     onDrag = { change, dragAmount ->
                                         change.consume()
                                         val list = pageElementsMap[currentPageIndex] ?: return@detectDragGestures
@@ -678,9 +680,6 @@ fun CreateMultiPagePdfScreen(
                                     .border(1.dp, Color.White, CircleShape)
                                     .pointerInput(element.id, scaleFactor) {
                                         detectDragGestures(
-                                            onDragStart = { isElementInteractionActive = true },
-                                            onDragEnd = { isElementInteractionActive = false },
-                                            onDragCancel = { isElementInteractionActive = false },
                                             onDrag = { change, dragAmount ->
                                                 change.consume()
                                                 val list = pageElementsMap[currentPageIndex] ?: return@detectDragGestures
