@@ -5,6 +5,8 @@ import android.net.Uri
 import com.example.engine.editor.PdfHighlightRect
 import com.example.engine.editor.PdfTextHighlight
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.cos.COSDictionary
+import com.tom_roush.pdfbox.cos.COSName
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.graphics.color.PDColor
@@ -69,8 +71,20 @@ class PdfTextHighlightAnnotationEngine(private val context: Context) {
         highlightsByPage: Map<Int, List<PdfTextHighlight>>
     ) = withContext(Dispatchers.IO) {
         for (pageIndex in 0 until document.numberOfPages) {
-            val annotations = document.getPage(pageIndex).annotations
-            annotations.removeAll { it is PDAnnotationTextMarkup && it.subtype == PDAnnotationTextMarkup.SUB_TYPE_HIGHLIGHT }
+            // PDPage.annotations may be exposed through a wrapper whose bulk-removal
+            // operation does not reliably update the underlying /Annots COSArray.
+            // Edit the page dictionary array directly so old highlight entries are
+            // actually removed before the replacement set is appended.
+            val annotationArray = document.getPage(pageIndex).cosObject.getCOSArray(COSName.ANNOTS)
+                ?: continue
+            for (index in annotationArray.size() - 1 downTo 0) {
+                val entry = annotationArray.getObject(index)
+                if (entry is COSDictionary &&
+                    entry.getNameAsString(COSName.SUBTYPE) == PDAnnotationTextMarkup.SUB_TYPE_HIGHLIGHT
+                ) {
+                    annotationArray.remove(index)
+                }
+            }
         }
         highlightsByPage.toSortedMap().forEach { (pageIndex, highlights) ->
             require(pageIndex in 0 until document.numberOfPages) {
