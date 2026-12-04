@@ -98,6 +98,11 @@ class PdfNativeTextEditEngine(private val context: Context) {
                     adjustments: List<Pair<Int, COSNumber>> = emptyList()
                 ): COSArray? {
                     if (first < 0 || first + oldText.length > decoded.length) return null
+                    if (selectedOccurrence == null) {
+                        require(decoded.indexOf(oldText, first + oldText.length) < 0) {
+                            "The selected text occurs more than once in one PDF text object. Select the text again with its position."
+                        }
+                    }
                     val font = activeFont
                         ?: throw IllegalArgumentException("The selected text has no supported active PDF font.")
                     require(activeFontSize > 0f) { "The selected text has an invalid font size." }
