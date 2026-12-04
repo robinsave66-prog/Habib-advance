@@ -132,6 +132,7 @@ enum class PageMargins(val label: String, val marginPt: Float) {
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
+// Gesture recognizer remains stable while child elements are dragged or resized.
 @Composable
 fun CreateMultiPagePdfScreen(
     onBackClick: () -> Unit,
