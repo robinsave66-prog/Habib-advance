@@ -667,6 +667,8 @@ class PdfEditorViewModel(
             } }
         }
         _highlights.update { it + (page to (retained + PdfTextHighlight(pageIndex = page, bounds = rects, color = color))) }
+        wordRangeSelectionAnchor = null
+        _selectedWords.value = emptyList()
     }
 
     fun removeHighlightFromSelection() {
@@ -683,6 +685,8 @@ class PdfEditorViewModel(
         if (retained.size == current.size) return
         pushUndo()
         _highlights.update { if (retained.isEmpty()) it - page else it + (page to retained) }
+        wordRangeSelectionAnchor = null
+        _selectedWords.value = emptyList()
     }
 
     fun addElement(element: EditorElement) {
