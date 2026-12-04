@@ -363,7 +363,7 @@ class PdfEditorViewModel(
         viewModelScope.launch {
             var stagedOverlayPdf: File? = null
             try {
-                val deletionSource = if (_elements.value.isNotEmpty()) {
+                val deletionSource = if (_elements.value.isNotEmpty() || _highlights.value.isNotEmpty()) {
                     stagedOverlayPdf = overlayExportEngine.export(
                         sourceUri = source,
                         elementsByPage = _elements.value,
@@ -404,6 +404,7 @@ class PdfEditorViewModel(
                     is PdfLoadResult.Success -> {
                         sourceDocUri = deletedUri
                         _elements.value = emptyMap()
+                        _highlights.value = runCatching { highlightAnnotationEngine.readHighlights(deletedUri) }.getOrDefault(emptyMap())
                         _detectedWords.value = emptyMap()
                         _selectedWords.value = emptyList()
                         _selectedElementId.value = null
