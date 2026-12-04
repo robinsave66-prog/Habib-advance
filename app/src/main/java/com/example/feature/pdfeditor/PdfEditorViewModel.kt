@@ -22,6 +22,9 @@ import com.example.engine.editor.DetectedPdfWord
 import com.example.engine.editor.EditorElement
 import com.example.engine.editor.ImageElement
 import com.example.engine.editor.PdfTextExtractionEngine
+import com.example.engine.editor.PdfHighlightRect
+import com.example.engine.editor.PdfTextHighlight
+import com.example.engine.pdfbox.PdfTextHighlightAnnotationEngine
 import com.example.engine.editor.ShapeElement
 import com.example.engine.editor.ShapeType
 import com.example.engine.editor.SignatureElement
@@ -70,6 +73,7 @@ class PdfEditorViewModel(
     private val renderer: IPdfRenderer = AndroidNativePdfRenderer(context)
     private val pageEngine = PdfBoxDocumentEngine(context)
     private val overlayExportEngine = PdfBoxOverlayExportEngine(context)
+    private val highlightAnnotationEngine = PdfTextHighlightAnnotationEngine(context)
     private val secureRedactionEngine = PdfSecureRedactionEngine(context)
     private val nativeTextEditEngine = PdfTextEditEngine(context)
 
@@ -100,12 +104,19 @@ class PdfEditorViewModel(
 
     private val _selectedWords = MutableStateFlow<List<DetectedPdfWord>>(emptyList())
     val selectedWords: StateFlow<List<DetectedPdfWord>> = _selectedWords.asStateFlow()
+
+    private val _highlights = MutableStateFlow<Map<Int, List<PdfTextHighlight>>>(emptyMap())
+    val highlights: StateFlow<Map<Int, List<PdfTextHighlight>>> = _highlights.asStateFlow()
     // A long-press establishes the start of a word range; the next tap completes it.
     private var wordRangeSelectionAnchor: DetectedPdfWord? = null
 
-    // Undo / Redo history stacks
-    private val undoStack = Stack<Map<Int, List<EditorElement>>>()
-    private val redoStack = Stack<Map<Int, List<EditorElement>>>()
+    // Undo / Redo snapshots include both inserted objects and PDF text highlights.
+    private data class EditorSnapshot(
+        val elements: Map<Int, List<EditorElement>>,
+        val highlights: Map<Int, List<PdfTextHighlight>>
+    )
+    private val undoStack = Stack<EditorSnapshot>()
+    private val redoStack = Stack<EditorSnapshot>()
 
     private var sourceDocUri: Uri? = null
 
@@ -136,6 +147,10 @@ class PdfEditorViewModel(
                     _currentPage.value = 0
                     val dims = renderer.getPageDimensions(0) ?: Pair(595, 842)
                     _pageDimensions.value = dims
+                    _elements.value = emptyMap()
+                    _highlights.value = runCatching { highlightAnnotationEngine.readHighlights(uri) }.getOrDefault(emptyMap())
+                    undoStack.clear()
+                    redoStack.clear()
                 }
                 is PdfLoadResult.PasswordRequired -> {
                     _status.value = EditorUiStatus.Error(result.message)
@@ -352,7 +367,8 @@ class PdfEditorViewModel(
                     stagedOverlayPdf = overlayExportEngine.export(
                         sourceUri = source,
                         elementsByPage = _elements.value,
-                        outputFileName = "Pre_Delete_${System.currentTimeMillis()}.pdf"
+                        outputFileName = "Pre_Delete_${System.currentTimeMillis()}.pdf",
+                        highlightsByPage = _highlights.value
                     )
                     Uri.fromFile(stagedOverlayPdf)
                 } else source
@@ -606,7 +622,7 @@ class PdfEditorViewModel(
     // --- Object Movement, Resizing & Mutation ---
 
     private fun pushUndo() {
-        undoStack.push(_elements.value)
+        undoStack.push(EditorSnapshot(_elements.value, _highlights.value))
         redoStack.clear()
     }
 
@@ -615,17 +631,57 @@ class PdfEditorViewModel(
 
     fun undo() {
         if (canUndo()) {
-            redoStack.push(_elements.value)
-            _elements.value = undoStack.pop()
+            redoStack.push(EditorSnapshot(_elements.value, _highlights.value))
+            val previous = undoStack.pop()
+            _elements.value = previous.elements
+            _highlights.value = previous.highlights
             _selectedElementId.value = null
         }
     }
 
     fun redo() {
         if (canRedo()) {
-            undoStack.push(_elements.value)
-            _elements.value = redoStack.pop()
+            undoStack.push(EditorSnapshot(_elements.value, _highlights.value))
+            val next = redoStack.pop()
+            _elements.value = next.elements
+            _highlights.value = next.highlights
         }
+    }
+
+    fun applyHighlightToSelection(color: Long) {
+        val words = _selectedWords.value
+        if (words.isEmpty()) return
+        val page = _currentPage.value
+        val rects = words.filter { it.pageIndex == page }.mapNotNull { word ->
+            val b = word.bounds
+            if (b.width() <= 0f || b.height() <= 0f) null
+            else PdfHighlightRect(b.left, b.top, b.right, b.bottom)
+        }
+        if (rects.isEmpty()) return
+        pushUndo()
+        val retained = _highlights.value[page].orEmpty().filterNot { existing ->
+            existing.bounds.any { old -> rects.any { selected ->
+                old.left < selected.right && old.right > selected.left &&
+                    old.top < selected.bottom && old.bottom > selected.top
+            } }
+        }
+        _highlights.update { it + (page to (retained + PdfTextHighlight(pageIndex = page, bounds = rects, color = color))) }
+    }
+
+    fun removeHighlightFromSelection() {
+        val words = _selectedWords.value
+        if (words.isEmpty()) return
+        val page = _currentPage.value
+        val selected = words.map { it.bounds }
+        val current = _highlights.value[page].orEmpty()
+        val retained = current.filterNot { highlight ->
+            highlight.bounds.any { old -> selected.any { b ->
+                old.left < b.right && old.right > b.left && old.top < b.bottom && old.bottom > b.top
+            } }
+        }
+        if (retained.size == current.size) return
+        pushUndo()
+        _highlights.update { if (retained.isEmpty()) it - page else it + (page to retained) }
     }
 
     fun addElement(element: EditorElement) {
@@ -1011,7 +1067,8 @@ class PdfEditorViewModel(
                 val exportedFile = overlayExportEngine.export(
                     sourceUri = uri,
                     elementsByPage = _elements.value,
-                    outputFileName = outputName
+                    outputFileName = outputName,
+                    highlightsByPage = _highlights.value
                 )
                 _status.value = EditorUiStatus.ExportSuccess(exportedFile)
                 onSuccess(exportedFile)
