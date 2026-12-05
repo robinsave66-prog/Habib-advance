@@ -50,6 +50,7 @@ jobs:
           gradle-version: '9.3.1'
 
       - name: Check signing secrets
+        if: ${{ inputs.publish_apk == true }}
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -62,6 +63,7 @@ jobs:
           test -n "$ANDROID_KEY_PASSWORD" || (echo "Missing ANDROID_KEY_PASSWORD" && exit 1)
 
       - name: Decode release keystore
+        if: ${{ inputs.publish_apk == true }}
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
@@ -81,6 +83,7 @@ jobs:
         run: gradle --no-configuration-cache --stacktrace --info testDebugUnitTest
 
       - name: Build signed release APK for targeted feature validation
+        if: ${{ inputs.publish_apk == true }}
         env:
           KEYSTORE_PATH: ${{ runner.temp }}/habib-advance-release.jks
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -90,7 +93,7 @@ jobs:
           gradle --no-configuration-cache assembleRelease
 
       - name: Verify APK package and signature
-        if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fix/pdf-type3-and-multiplerun-edit-fallback' || github.ref == 'refs/heads/feature/wps-style-variable-width-pdf-edit' || github.ref == 'refs/heads/fix/direct-page-inline-pdf-text-edit' || github.ref == 'refs/heads/feature/pdfcraft-native-text-engine' || github.ref == 'refs/heads/fix/keep-inline-pdf-editor-focused' || github.ref == 'refs/heads/fix/prevent-native-edit-on-ocr-only-text' || github.ref == 'refs/heads/feat/ocr-scanned-text-replacement' || github.ref == 'refs/heads/feat/adaptive-scanned-pdf-text-replacement' || github.ref == 'refs/heads/fix/tap-to-inline-edit-pdf-text' || github.ref == 'refs/heads/fix/pdf-editor-stay-open-after-edit-error' || github.ref == 'refs/heads/fix/pdf-text-selection-unique-fallback' || github.ref == 'refs/heads/fix/pdf-original-font-family-match' || github.ref == 'refs/heads/fix/pdf-delete-selected-occurrence-by-bounds' || github.ref == 'refs/heads/fix/create-pdf-element-gesture-crash-v2' || github.ref == 'refs/heads/feature/pdf-colored-text-highlights' || github.ref == 'refs/heads/feat/multiword-inline-pdf-text-selection' || startsWith(github.ref, 'refs/heads/test/') || inputs.publish_apk == true }}
+        if: ${{ inputs.publish_apk == true }}
         run: |
           APK="app/build/outputs/apk/release/app-release.apk"
           test -s "$APK"
@@ -128,7 +131,7 @@ jobs:
           script: bash .github/scripts/run-android-instrumentation.sh
 
       - name: Publish APK as a GitHub Release asset
-        if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fix/pdf-type3-and-multiplerun-edit-fallback' || startsWith(github.ref, 'refs/heads/test/') || inputs.publish_apk == true }}
+        if: ${{ inputs.publish_apk == true }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -147,7 +150,7 @@ jobs:
           fi
 
       - name: Upload APK artifact
-        if: ${{ always() && hashFiles('app/build/outputs/apk/release/app-release.apk') != '' }}
+        if: ${{ inputs.publish_apk == true && hashFiles('app/build/outputs/apk/release/app-release.apk') != '' }}
         uses: actions/upload-artifact@v4
         with:
           name: Habib_Advance_Editor_Complete
