@@ -139,7 +139,7 @@ object PdfTextExtractionEngine {
             var top = Float.MAX_VALUE
             var right = Float.MIN_VALUE
             var bottom = Float.MIN_VALUE
-            var fontSize = 14f
+            var fontSize = 0f
             var bold = false
             var italic = false
             var lastBaseline = Float.NaN
@@ -151,7 +151,7 @@ object PdfTextExtractionEngine {
                         text = value,
                         bounds = RectF(left, top, right, bottom),
                         pageIndex = pageIndex,
-                        fontSizePt = fontSize.coerceIn(1f, 200f),
+                        fontSizePt = if (fontSize > 0f) fontSize.coerceIn(1f, 200f) else 14f,
                         isBold = bold,
                         isItalic = italic
                     )
