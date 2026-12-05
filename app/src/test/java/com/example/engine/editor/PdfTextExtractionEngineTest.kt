@@ -69,6 +69,40 @@ class PdfTextExtractionEngineTest {
 
 
     @Test
+    fun extractsActualSmallFontSizeInsteadOfApplyingFourteenPointMinimum() {
+        val smallFontPdf = File(context.cacheDir, "small-font-extraction-test.pdf")
+        PDDocument().use { document ->
+            val page = PDPage(PDRectangle(420f, 600f))
+            document.addPage(page)
+            PDPageContentStream(document, page).use { stream ->
+                stream.beginText()
+                stream.setFont(PDType1Font.HELVETICA, 8f)
+                stream.newLineAtOffset(40f, 540f)
+                stream.showText("Small text")
+                stream.endText()
+            }
+            document.save(smallFontPdf)
+        }
+
+        runBlocking {
+            val words = PdfTextExtractionEngine.extractWordsFromPage(
+                context = context,
+                pageBitmap = null,
+                pageIndex = 0,
+                pageWidthPt = 420,
+                pageHeightPt = 600,
+                sourceUri = Uri.fromFile(smallFontPdf)
+            )
+            assertTrue("Small native PDF text should be extracted", words.isNotEmpty())
+            assertTrue(
+                "The extracted font size must reflect the original 8pt glyphs, not a 14pt default",
+                words.all { it.fontSizePt in 7f..9f }
+            )
+        }
+        smallFontPdf.delete()
+    }
+
+    @Test
     fun mixedPageKeepsNativeWordsAndAddsNonDuplicateOcrWords() {
         val native = DetectedPdfWord(
             text = "Native", bounds = android.graphics.RectF(10f, 10f, 45f, 28f),
