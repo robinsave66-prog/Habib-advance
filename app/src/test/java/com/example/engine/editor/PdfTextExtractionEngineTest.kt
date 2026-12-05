@@ -135,7 +135,7 @@ class PdfTextExtractionEngineTest {
 
         assertEquals(word, PdfTextExtractionEngine.findWordAt(55f, 49f, listOf(word)))
         assertEquals(word, PdfTextExtractionEngine.findWordAt(86f, 49f, listOf(word)))
-        assertEquals(null, PdfTextExtractionEngine.findWordAt(86f, 49f, listOf(word)))
+        assertEquals(null, PdfTextExtractionEngine.findWordAt(88f, 49f, listOf(word)))
         assertEquals(null, PdfTextExtractionEngine.findWordAt(110f, 90f, listOf(word)))
     }
 
