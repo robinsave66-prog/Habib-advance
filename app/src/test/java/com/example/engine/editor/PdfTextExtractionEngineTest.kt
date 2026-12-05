@@ -23,6 +23,7 @@ import java.io.File
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class PdfTextExtractionEngineTest {
+    // Regression coverage for preserving the source PDF's actual font size.
     private val context: Context get() = ApplicationProvider.getApplicationContext()
     private lateinit var source: File
 
