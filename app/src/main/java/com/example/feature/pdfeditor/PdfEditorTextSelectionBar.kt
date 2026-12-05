@@ -73,7 +73,7 @@ fun PdfEditorTextSelectionBar(
             ToolbarActionItem(icon = Icons.Default.ContentCut, title = "Cut", onClick = onCut, testTag = "text_action_cut")
             ToolbarActionItem(icon = Icons.Default.Edit, title = "Edit", onClick = onEdit, testTag = "text_action_edit")
             ToolbarActionItem(icon = Icons.Default.ContentPaste, title = "Paste", onClick = onPaste, testTag = "text_action_paste")
-            ToolbarActionItem(icon = Icons.Default.FormatColorText, title = "Color", onClick = onChangeColor, testTag = "text_action_color")
+            ToolbarActionItem(icon = Icons.Default.FormatColorText, title = "Highlight", onClick = onChangeColor, testTag = "text_action_color")
             ToolbarActionItem(icon = Icons.Default.SelectAll, title = "All", onClick = onSelectAll, testTag = "text_action_all")
             ToolbarActionItem(icon = Icons.Default.Delete, title = "Delete", tint = MaterialTheme.colorScheme.error, onClick = onDelete, testTag = "text_action_delete")
         }

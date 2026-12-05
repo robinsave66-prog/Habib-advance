@@ -151,11 +151,13 @@ fun PdfEditorScreen(
     val activeTool by viewModel.activeTool.collectAsStateWithLifecycle()
     val interactionMode by viewModel.interactionMode.collectAsStateWithLifecycle()
     val selectedWords by viewModel.selectedWords.collectAsStateWithLifecycle()
+    val highlightsMap by viewModel.highlights.collectAsStateWithLifecycle()
 
     var showSaveDialog by remember { mutableStateOf(false) }
     var showPageOperationsDialog by remember { mutableStateOf(false) }
     var showRedactionConfirm by remember { mutableStateOf(false) }
     var showOcrReplaceConfirm by remember { mutableStateOf(false) }
+    var showHighlightColorDialog by remember { mutableStateOf(false) }
     var inlineEditingText by remember { mutableStateOf(false) }
     var inlineEditError by remember { mutableStateOf<String?>(null) }
     var pageSelectionInput by remember { mutableStateOf("1") }
@@ -839,7 +841,26 @@ fun PdfEditorScreen(
                                         }
                                     }
 
-                                    // 2. Long-Press Selected Words Highlight Overlay Layer
+                                    // 2. Persistent PDF highlight annotation preview layer
+                                    val pageHighlights = highlightsMap[currentPage].orEmpty()
+                                    if (pageHighlights.isNotEmpty()) {
+                                        Canvas(modifier = Modifier.fillMaxSize()) {
+                                            pageHighlights.forEach { highlight ->
+                                                highlight.bounds.forEach { bounds ->
+                                                    drawRect(
+                                                        color = Color(highlight.color).copy(alpha = highlight.opacity),
+                                                        topLeft = Offset(bounds.left * pxPerPt, bounds.top * pxPerPt),
+                                                        size = androidx.compose.ui.geometry.Size(
+                                                            (bounds.right - bounds.left) * pxPerPt,
+                                                            (bounds.bottom - bounds.top) * pxPerPt
+                                                        )
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // 3. Long-Press Selected Words Highlight Overlay Layer
                                     if (selectedWords.isNotEmpty() && !inlineEditingText) {
                                         Canvas(modifier = Modifier.fillMaxSize()) {
                                             for (word in selectedWords) {
@@ -1110,13 +1131,7 @@ fun PdfEditorScreen(
                                         showRedactionConfirm = true
                                     },
                                     onSelectAll = { viewModel.selectAllWordsOnCurrentPage() },
-                                    onChangeColor = {
-                                        Toast.makeText(
-                                            context,
-                                            "Original PDF text color cannot be changed by native text replacement. Add a text overlay to use custom colors.",
-                                            Toast.LENGTH_LONG
-                                        ).show()
-                                    },
+                                    onChangeColor = { showHighlightColorDialog = true },
                                     modifier = Modifier
                                         .align(Alignment.TopCenter)
                                         .padding(top = 16.dp)
@@ -1129,6 +1144,52 @@ fun PdfEditorScreen(
                 else -> {}
             }
         }
+    }
+
+    if (showHighlightColorDialog) {
+        val highlightColors = listOf(
+            0xFFFFEB3BL to "Yellow",
+            0xFF8BC34AL to "Green",
+            0xFF64B5F6L to "Blue",
+            0xFFF48FB1L to "Pink",
+            0xFFFFB74DL to "Orange"
+        )
+        AlertDialog(
+            onDismissRequest = { showHighlightColorDialog = false },
+            title = { Text("Highlight selected text") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Choose a background color. The highlight stays in the PDF after saving.")
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        highlightColors.forEach { (argb, label) ->
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(argb))
+                                        .border(2.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                                        .clickable {
+                                            viewModel.applyHighlightToSelection(argb)
+                                            showHighlightColorDialog = false
+                                        }
+                                )
+                                Text(label, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.removeHighlightFromSelection()
+                    showHighlightColorDialog = false
+                }) { Text("Remove Highlight") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showHighlightColorDialog = false }) { Text("Cancel") }
+            }
+        )
     }
 
     if (showOcrReplaceConfirm) {

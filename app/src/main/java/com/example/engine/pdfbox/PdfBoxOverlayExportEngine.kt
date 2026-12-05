@@ -15,6 +15,7 @@ import com.example.engine.editor.ShapeElement
 import com.example.engine.editor.ShapeType
 import com.example.engine.editor.SignatureElement
 import com.example.engine.editor.TextElement
+import com.example.engine.editor.PdfTextHighlight
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
@@ -33,6 +34,7 @@ import java.io.FileOutputStream
  * Existing PDF page content is retained; this is not arbitrary inline text-object editing.
  */
 class PdfBoxOverlayExportEngine(private val context: Context) {
+    private val highlightAnnotationEngine = PdfTextHighlightAnnotationEngine(context)
     // Bundle a deterministic Bengali typeface; do not rely on OEM/system font fallback.
     private val bengaliTypeface: Typeface by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         Typeface.createFromAsset(context.assets, "fonts/NotoSansBengali[wdth,wght].ttf")
@@ -41,7 +43,8 @@ class PdfBoxOverlayExportEngine(private val context: Context) {
     suspend fun export(
         sourceUri: Uri,
         elementsByPage: Map<Int, List<EditorElement>>,
-        outputFileName: String
+        outputFileName: String,
+        highlightsByPage: Map<Int, List<PdfTextHighlight>> = emptyMap()
     ): File = withContext(Dispatchers.IO) {
         PDFBoxResourceLoader.init(context)
         val source = File(context.cacheDir, "overlay-export-${System.currentTimeMillis()}.pdf")
@@ -75,6 +78,7 @@ class PdfBoxOverlayExportEngine(private val context: Context) {
                         }
                     }
                 }
+                highlightAnnotationEngine.appendHighlights(document, highlightsByPage)
                 document.save(output)
             }
             output
