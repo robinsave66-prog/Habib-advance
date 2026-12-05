@@ -96,31 +96,40 @@ class PdfSecureRedactionEngineTest {
     }
 
     @Test
-    fun rasterizedReplacementPageContainsImageButNoSearchableOriginalText() {
-        val output = File(context.cacheDir, "secure-redaction-flattened-test.pdf")
+    fun replacingOneRasterizedPagePreservesUntouchedNativePageText() {
+        val output = File(context.cacheDir, "secure-redaction-preserve-pages-test.pdf")
         val bitmap = Bitmap.createBitmap(120, 160, Bitmap.Config.ARGB_8888)
         try {
             bitmap.eraseColor(Color.WHITE)
-            PDDocument().use { source ->
-                val sourcePage = PDPage(PDRectangle(120f, 160f))
-                source.addPage(sourcePage)
-                PDPageContentStream(source, sourcePage).use { stream ->
+            PDDocument().use { document ->
+                val editedPage = PDPage(PDRectangle(120f, 160f))
+                document.addPage(editedPage)
+                PDPageContentStream(document, editedPage).use { stream ->
                     stream.beginText()
                     stream.setFont(PDType1Font.HELVETICA, 12f)
                     stream.newLineAtOffset(10f, 80f)
-                    stream.showText("CONFIDENTIAL ORIGINAL TEXT")
+                    stream.showText("REMOVE THIS TEXT")
                     stream.endText()
                 }
-                PDDocument().use { flattened ->
-                    engine.appendRasterizedPage(flattened, bitmap, 120f, 160f)
-                    flattened.save(output)
+                val untouchedPage = PDPage(PDRectangle(120f, 160f))
+                document.addPage(untouchedPage)
+                PDPageContentStream(document, untouchedPage).use { stream ->
+                    stream.beginText()
+                    stream.setFont(PDType1Font.HELVETICA, 12f)
+                    stream.newLineAtOffset(10f, 80f)
+                    stream.showText("KEEP THIS TEXT")
+                    stream.endText()
                 }
+                engine.replacePageWithRasterizedImage(document, editedPage, bitmap, 120f, 160f)
+                document.save(output)
             }
-            PDDocument.load(output).use { flattened ->
-                assertEquals(1, flattened.numberOfPages)
-                assertTrue("Original text must not remain searchable", PDFTextStripper().getText(flattened).isBlank())
-                val resources = flattened.getPage(0).resources
-                assertTrue("Replacement page must contain a raster image",
+            PDDocument.load(output).use { result ->
+                assertEquals(2, result.numberOfPages)
+                val text = PDFTextStripper().getText(result)
+                assertTrue("Edited page text must be removed", !text.contains("REMOVE THIS TEXT"))
+                assertTrue("Untouched page text must remain searchable", text.contains("KEEP THIS TEXT"))
+                val resources = result.getPage(0).resources
+                assertTrue("Edited page must contain a raster image",
                     resources.xObjectNames.any { resources.getXObject(it) is com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject })
             }
         } finally {
@@ -128,4 +137,4 @@ class PdfSecureRedactionEngineTest {
             output.delete()
         }
     }
-}
+}}
