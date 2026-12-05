@@ -139,7 +139,7 @@ object PdfTextExtractionEngine {
             var top = Float.MAX_VALUE
             var right = Float.MIN_VALUE
             var bottom = Float.MIN_VALUE
-            var fontSize = 14f
+            var fontSize = 0f
             var bold = false
             var italic = false
             var lastBaseline = Float.NaN
@@ -151,7 +151,7 @@ object PdfTextExtractionEngine {
                         text = value,
                         bounds = RectF(left, top, right, bottom),
                         pageIndex = pageIndex,
-                        fontSizePt = fontSize.coerceIn(1f, 200f),
+                        fontSizePt = if (fontSize > 0f) fontSize.coerceIn(1f, 200f) else 14f,
                         isBold = bold,
                         isItalic = italic
                     )
@@ -161,7 +161,7 @@ object PdfTextExtractionEngine {
                 top = Float.MAX_VALUE
                 right = Float.MIN_VALUE
                 bottom = Float.MIN_VALUE
-                fontSize = 14f
+                fontSize = 0f
                 bold = false
                 italic = false
             }
@@ -195,17 +195,33 @@ object PdfTextExtractionEngine {
     }
 
     fun findWordAt(touchPtX: Float, touchPtY: Float, words: List<DetectedPdfWord>): DetectedPdfWord? {
-        words.firstOrNull { it.bounds.contains(touchPtX, touchPtY) }?.let { return it }
-        val tolerance = 14f
-        val nearHit = words.minByOrNull { word ->
-            val dx = word.bounds.centerX() - touchPtX
-            val dy = word.bounds.centerY() - touchPtY
-            dx * dx + dy * dy
-        } ?: return null
-        return nearHit.takeIf {
-            RectF(it.bounds.left - tolerance, it.bounds.top - tolerance,
-                it.bounds.right + tolerance, it.bounds.bottom + tolerance).contains(touchPtX, touchPtY)
+        if (!touchPtX.isFinite() || !touchPtY.isFinite()) return null
+        // Prefer a true glyph-bound hit. If glyph boxes overlap, choose the smallest
+        // containing word to avoid selecting a neighboring larger OCR/native run.
+        words.asSequence()
+            .filter { it.bounds.contains(touchPtX, touchPtY) }
+            .minByOrNull { it.bounds.width() * it.bounds.height() }
+            ?.let { return it }
+
+        // Finger tolerance scales with the detected glyph height. A fixed 14pt
+        // expansion is too large for compact ID cards and dense table rows.
+        val candidates = words.mapNotNull { word ->
+            val bounds = word.bounds
+            val tolerance = (bounds.height() * 0.30f).coerceIn(2f, 5f)
+            val dx = when {
+                touchPtX < bounds.left -> bounds.left - touchPtX
+                touchPtX > bounds.right -> touchPtX - bounds.right
+                else -> 0f
+            }
+            val dy = when {
+                touchPtY < bounds.top -> bounds.top - touchPtY
+                touchPtY > bounds.bottom -> touchPtY - bounds.bottom
+                else -> 0f
+            }
+            val distanceSquared = dx * dx + dy * dy
+            if (dx <= tolerance && dy <= tolerance) Triple(word, distanceSquared, tolerance) else null
         }
+        return candidates.minByOrNull { it.second }?.first
     }
 
     fun getWordsInRange(

@@ -23,6 +23,7 @@ import java.io.File
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class PdfTextExtractionEngineTest {
+    // Regression coverage for preserving the source PDF's actual font size.
     private val context: Context get() = ApplicationProvider.getApplicationContext()
     private lateinit var source: File
 
@@ -69,6 +70,40 @@ class PdfTextExtractionEngineTest {
 
 
     @Test
+    fun extractsActualSmallFontSizeInsteadOfApplyingFourteenPointMinimum() {
+        val smallFontPdf = File(context.cacheDir, "small-font-extraction-test.pdf")
+        PDDocument().use { document ->
+            val page = PDPage(PDRectangle(420f, 600f))
+            document.addPage(page)
+            PDPageContentStream(document, page).use { stream ->
+                stream.beginText()
+                stream.setFont(PDType1Font.HELVETICA, 8f)
+                stream.newLineAtOffset(40f, 540f)
+                stream.showText("Small text")
+                stream.endText()
+            }
+            document.save(smallFontPdf)
+        }
+
+        runBlocking {
+            val words = PdfTextExtractionEngine.extractWordsFromPage(
+                context = context,
+                pageBitmap = null,
+                pageIndex = 0,
+                pageWidthPt = 420,
+                pageHeightPt = 600,
+                sourceUri = Uri.fromFile(smallFontPdf)
+            )
+            assertTrue("Small native PDF text should be extracted", words.isNotEmpty())
+            assertTrue(
+                "The extracted font size must reflect the original 8pt glyphs, not a 14pt default",
+                words.all { it.fontSizePt in 7f..9f }
+            )
+        }
+        smallFontPdf.delete()
+    }
+
+    @Test
     fun mixedPageKeepsNativeWordsAndAddsNonDuplicateOcrWords() {
         val native = DetectedPdfWord(
             text = "Native", bounds = android.graphics.RectF(10f, 10f, 45f, 28f),
@@ -99,8 +134,29 @@ class PdfTextExtractionEngineTest {
         )
 
         assertEquals(word, PdfTextExtractionEngine.findWordAt(55f, 49f, listOf(word)))
-        assertEquals(word, PdfTextExtractionEngine.findWordAt(88f, 49f, listOf(word)))
+        assertEquals(word, PdfTextExtractionEngine.findWordAt(86f, 49f, listOf(word)))
+        assertEquals(null, PdfTextExtractionEngine.findWordAt(88f, 49f, listOf(word)))
         assertEquals(null, PdfTextExtractionEngine.findWordAt(110f, 90f, listOf(word)))
+    }
+
+    @Test
+    fun nearbyTapSelectsClosestGlyphAndDoesNotJumpToAdjacentWord() {
+        val first = DetectedPdfWord(
+            text = "Name",
+            bounds = android.graphics.RectF(20f, 20f, 48f, 34f),
+            pageIndex = 0,
+            fontSizePt = 8f
+        )
+        val second = DetectedPdfWord(
+            text = "Habib",
+            bounds = android.graphics.RectF(53f, 20f, 86f, 34f),
+            pageIndex = 0,
+            fontSizePt = 8f
+        )
+
+        assertEquals(first, PdfTextExtractionEngine.findWordAt(50f, 27f, listOf(first, second)))
+        assertEquals(second, PdfTextExtractionEngine.findWordAt(55f, 27f, listOf(first, second)))
+        assertEquals(null, PdfTextExtractionEngine.findWordAt(50f, 42f, listOf(first, second)))
     }
 
     @Test

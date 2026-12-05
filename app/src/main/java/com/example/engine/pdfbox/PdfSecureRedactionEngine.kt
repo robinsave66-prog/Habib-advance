@@ -53,8 +53,8 @@ class PdfSecureRedactionEngine(private val context: Context) {
                 "A selected redaction area refers to a page that does not exist."
             }
 
-            PDDocument().use { outputDocument ->
-                for (pageIndex in 0 until renderer.pageCount) {
+            PDDocument.load(source).use { outputDocument ->
+                for (pageIndex in redactionsByPage.keys.sorted()) {
                     val page = renderer.openPage(pageIndex)
                     var bitmap: Bitmap? = null
                     try {
@@ -78,7 +78,13 @@ class PdfSecureRedactionEngine(private val context: Context) {
                                 applyRedactionRectangles(bitmap, boxes, page.width.toFloat(), page.height.toFloat(), fillColor = fillColor)
                             }
                         }
-                        appendRasterizedPage(outputDocument, bitmap, page.width.toFloat(), page.height.toFloat())
+                        replacePageWithRasterizedImage(
+                            document = outputDocument,
+                            page = outputDocument.getPage(pageIndex),
+                            bitmap = bitmap,
+                            widthPoints = page.width.toFloat(),
+                            heightPoints = page.height.toFloat()
+                        )
                     } finally {
                         bitmap?.recycle()
                         page.close()
@@ -216,6 +222,35 @@ class PdfSecureRedactionEngine(private val context: Context) {
             (Color.green(first) + (Color.green(second) - Color.green(first)) * t).roundToInt(),
             (Color.blue(first) + (Color.blue(second) - Color.blue(first)) * t).roundToInt()
         )
+    }
+
+    /**
+     * Replaces only the selected page's content stream. Keeping the source PDDocument means
+     * every unselected page retains its searchable text, vector artwork and original resolution.
+     */
+    internal fun replacePageWithRasterizedImage(
+        document: PDDocument,
+        page: PDPage,
+        bitmap: Bitmap,
+        widthPoints: Float,
+        heightPoints: Float
+    ) {
+        require(widthPoints > 0f && heightPoints > 0f) { "Page dimensions must be positive." }
+        ByteArrayOutputStream().use { imageBytes ->
+            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, imageBytes)) {
+                "Unable to encode the redacted page image."
+            }
+            val image = PDImageXObject.createFromByteArray(document, imageBytes.toByteArray(), "redacted-page")
+            PDPageContentStream(
+                document,
+                page,
+                PDPageContentStream.AppendMode.OVERWRITE,
+                true,
+                true
+            ).use { stream ->
+                stream.drawImage(image, 0f, 0f, widthPoints, heightPoints)
+            }
+        }
     }
 
     internal fun appendRasterizedPage(
