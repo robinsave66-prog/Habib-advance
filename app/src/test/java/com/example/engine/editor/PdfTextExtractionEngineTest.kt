@@ -134,8 +134,29 @@ class PdfTextExtractionEngineTest {
         )
 
         assertEquals(word, PdfTextExtractionEngine.findWordAt(55f, 49f, listOf(word)))
-        assertEquals(word, PdfTextExtractionEngine.findWordAt(88f, 49f, listOf(word)))
+        assertEquals(word, PdfTextExtractionEngine.findWordAt(86f, 49f, listOf(word)))
+        assertEquals(null, PdfTextExtractionEngine.findWordAt(88f, 49f, listOf(word)))
         assertEquals(null, PdfTextExtractionEngine.findWordAt(110f, 90f, listOf(word)))
+    }
+
+    @Test
+    fun nearbyTapSelectsClosestGlyphAndDoesNotJumpToAdjacentWord() {
+        val first = DetectedPdfWord(
+            text = "Name",
+            bounds = android.graphics.RectF(20f, 20f, 48f, 34f),
+            pageIndex = 0,
+            fontSizePt = 8f
+        )
+        val second = DetectedPdfWord(
+            text = "Habib",
+            bounds = android.graphics.RectF(53f, 20f, 86f, 34f),
+            pageIndex = 0,
+            fontSizePt = 8f
+        )
+
+        assertEquals(first, PdfTextExtractionEngine.findWordAt(50f, 27f, listOf(first, second)))
+        assertEquals(second, PdfTextExtractionEngine.findWordAt(55f, 27f, listOf(first, second)))
+        assertEquals(null, PdfTextExtractionEngine.findWordAt(50f, 42f, listOf(first, second)))
     }
 
     @Test
