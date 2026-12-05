@@ -161,7 +161,7 @@ object PdfTextExtractionEngine {
                 top = Float.MAX_VALUE
                 right = Float.MIN_VALUE
                 bottom = Float.MIN_VALUE
-                fontSize = 14f
+                fontSize = 0f
                 bold = false
                 italic = false
             }
