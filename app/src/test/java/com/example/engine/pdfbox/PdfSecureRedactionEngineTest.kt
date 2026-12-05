@@ -137,4 +137,4 @@ class PdfSecureRedactionEngineTest {
             output.delete()
         }
     }
-}}
+}
