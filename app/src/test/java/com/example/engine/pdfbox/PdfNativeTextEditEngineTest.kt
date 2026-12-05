@@ -64,6 +64,30 @@ class PdfNativeTextEditEngineTest {
     }
 
     @Test
+    fun deletingNativeTextRemovesOnlyTextOperandWithoutRasterizingPage() = runBlocking {
+        val output = engine.replaceText(
+            Uri.fromFile(source), 0, "ABC", "", "native-text-delete-preserves-page.pdf"
+        )
+        PDDocument.load(output).use { edited ->
+            val page = edited.getPage(0)
+            val text = PDFTextStripper().getText(edited)
+            assertFalse("Deleted native text must not remain searchable", text.contains("ABC"))
+            assertTrue("Text before the selection must remain", text.contains("Start"))
+            assertTrue("Text after the selection must remain", text.contains("End"))
+            assertTrue(
+                "Native deletion must not flatten the page into an image",
+                page.resources.xObjectNames.none { name ->
+                    page.resources.getXObject(name) is com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
+                }
+            )
+            assertTrue("Original page dimensions must remain unchanged", page.mediaBox.width == 420f && page.mediaBox.height == 600f)
+        }
+        PDDocument.load(source).use { original ->
+            assertTrue("The source PDF must remain unchanged", PDFTextStripper().getText(original).contains("ABC"))
+        }
+    }
+
+    @Test
     fun accountsForCharacterSpacingWhenCheckingReplacementAdvance() = runBlocking {
         val spacedSource = File(context.cacheDir, "native-text-edit-character-spacing.pdf")
         PDDocument().use { document ->
