@@ -264,4 +264,28 @@ class PdfTextExtractionEngineTest {
         )
     }
 
+
+    @Test
+    fun rangeSelectionKeepsReadingOrderForCloselySpacedColumns() {
+        val leftTop = DetectedPdfWord(
+            text = "LeftTop", bounds = android.graphics.RectF(10f, 10f, 43f, 24f), pageIndex = 0
+        )
+        val leftBottom = DetectedPdfWord(
+            text = "LeftBottom", bounds = android.graphics.RectF(10f, 32f, 68f, 46f), pageIndex = 0
+        )
+        val rightTop = DetectedPdfWord(
+            text = "RightTop", bounds = android.graphics.RectF(115f, 10f, 160f, 24f), pageIndex = 0
+        )
+        val rightBottom = DetectedPdfWord(
+            text = "RightBottom", bounds = android.graphics.RectF(115f, 32f, 177f, 46f), pageIndex = 0
+        )
+
+        assertEquals(
+            listOf("LeftTop", "LeftBottom", "RightTop", "RightBottom"),
+            PdfTextExtractionEngine.getWordsInRange(
+                leftTop, rightBottom, listOf(rightBottom, rightTop, leftBottom, leftTop)
+            ).map { it.text }
+        )
+    }
+
 }
