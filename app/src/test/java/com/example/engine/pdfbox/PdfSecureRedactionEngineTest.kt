@@ -95,6 +95,41 @@ class PdfSecureRedactionEngineTest {
         }
     }
 
+
+    @Test
+    fun backgroundReconstructionPreservesHorizontalRuleAcrossDeletedArea() {
+        val bitmap = Bitmap.createBitmap(120, 120, Bitmap.Config.ARGB_8888)
+        try {
+            bitmap.eraseColor(Color.WHITE)
+            for (x in 0 until bitmap.width) bitmap.setPixel(x, 60, Color.BLACK)
+            engine.reconstructBackgroundAroundText(
+                bitmap, listOf(RectF(40f, 50f, 80f, 70f)), 120f, 120f, expansionPoints = 0f
+            )
+            assertEquals("Horizontal rule should continue through the reconstructed area", Color.BLACK, bitmap.getPixel(60, 60))
+            assertEquals(Color.WHITE, bitmap.getPixel(60, 55))
+            assertEquals(Color.BLACK, bitmap.getPixel(20, 60))
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    @Test
+    fun backgroundReconstructionPreservesVerticalRuleAcrossDeletedArea() {
+        val bitmap = Bitmap.createBitmap(120, 120, Bitmap.Config.ARGB_8888)
+        try {
+            bitmap.eraseColor(Color.WHITE)
+            for (y in 0 until bitmap.height) bitmap.setPixel(60, y, Color.BLACK)
+            engine.reconstructBackgroundAroundText(
+                bitmap, listOf(RectF(50f, 40f, 70f, 80f)), 120f, 120f, expansionPoints = 0f
+            )
+            assertEquals("Vertical rule should continue through the reconstructed area", Color.BLACK, bitmap.getPixel(60, 60))
+            assertEquals(Color.WHITE, bitmap.getPixel(55, 60))
+            assertEquals(Color.BLACK, bitmap.getPixel(60, 20))
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
     @Test
     fun replacingOneRasterizedPagePreservesUntouchedNativePageText() {
         val output = File(context.cacheDir, "secure-redaction-preserve-pages-test.pdf")
