@@ -204,6 +204,54 @@ class PdfTextExtractionEngineTest {
     }
 
     @Test
+    fun rangeSelectionKeepsNormalParagraphInTopToBottomOrder() {
+        val first = DetectedPdfWord(
+            text = "This", bounds = android.graphics.RectF(10f, 10f, 35f, 24f), pageIndex = 0
+        )
+        val second = DetectedPdfWord(
+            text = "is", bounds = android.graphics.RectF(45f, 10f, 58f, 24f), pageIndex = 0
+        )
+        val third = DetectedPdfWord(
+            text = "normal", bounds = android.graphics.RectF(80f, 10f, 125f, 24f), pageIndex = 0
+        )
+        val fourth = DetectedPdfWord(
+            text = "paragraph", bounds = android.graphics.RectF(10f, 32f, 75f, 46f), pageIndex = 0
+        )
+        val fifth = DetectedPdfWord(
+            text = "continues", bounds = android.graphics.RectF(85f, 32f, 150f, 46f), pageIndex = 0
+        )
+        val words = listOf(fifth, third, first, fourth, second)
+
+        assertEquals(
+            listOf("This", "is", "normal", "paragraph", "continues"),
+            PdfTextExtractionEngine.getWordsInRange(first, fifth, words).map { it.text }
+        )
+    }
+
+    @Test
+    fun narrowColumnRangeSelectionIsStableWhenSelectedInReverse() {
+        val leftTop = DetectedPdfWord(
+            text = "LeftTop", bounds = android.graphics.RectF(10f, 10f, 43f, 24f), pageIndex = 0
+        )
+        val leftBottom = DetectedPdfWord(
+            text = "LeftBottom", bounds = android.graphics.RectF(10f, 32f, 68f, 46f), pageIndex = 0
+        )
+        val rightTop = DetectedPdfWord(
+            text = "RightTop", bounds = android.graphics.RectF(90f, 10f, 135f, 24f), pageIndex = 0
+        )
+        val rightBottom = DetectedPdfWord(
+            text = "RightBottom", bounds = android.graphics.RectF(90f, 32f, 152f, 46f), pageIndex = 0
+        )
+
+        assertEquals(
+            listOf("LeftTop", "LeftBottom", "RightTop", "RightBottom"),
+            PdfTextExtractionEngine.getWordsInRange(
+                rightBottom, leftTop, listOf(rightBottom, rightTop, leftBottom, leftTop)
+            ).map { it.text }
+        )
+    }
+
+    @Test
     fun returnsNoFabricatedWordsForBlankPdfPage() {
         runBlocking {
             val blank = File(context.cacheDir, "blank-text-extraction-test.pdf")
