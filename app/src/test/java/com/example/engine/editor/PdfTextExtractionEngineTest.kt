@@ -240,4 +240,28 @@ class PdfTextExtractionEngineTest {
             assertEquals(0, words.size)
         }
     }
+
+    @Test
+    fun rangeSelectionKeepsTwoColumnReadingOrder() {
+        val leftTop = DetectedPdfWord(
+            text = "LeftTop", bounds = android.graphics.RectF(10f, 10f, 55f, 24f), pageIndex = 0
+        )
+        val leftBottom = DetectedPdfWord(
+            text = "LeftBottom", bounds = android.graphics.RectF(10f, 32f, 70f, 46f), pageIndex = 0
+        )
+        val rightTop = DetectedPdfWord(
+            text = "RightTop", bounds = android.graphics.RectF(220f, 10f, 275f, 24f), pageIndex = 0
+        )
+        val rightBottom = DetectedPdfWord(
+            text = "RightBottom", bounds = android.graphics.RectF(220f, 32f, 290f, 46f), pageIndex = 0
+        )
+
+        assertEquals(
+            listOf("LeftTop", "LeftBottom", "RightTop", "RightBottom"),
+            PdfTextExtractionEngine.getWordsInRange(
+                leftTop, rightBottom, listOf(rightBottom, rightTop, leftBottom, leftTop)
+            ).map { it.text }
+        )
+    }
+
 }
