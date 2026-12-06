@@ -132,7 +132,7 @@ class PdfNativeBengaliTextEditInstrumentedTest {
             PDDocument().use { document ->
                 val page = PDPage(PDRectangle.A4)
                 document.addPage(page)
-                val font = PDType0Font.load(document, arabicFont, true)
+                val font = arabicFont.inputStream().use { input -> PDType0Font.load(document, input, true) }
                 PDPageContentStream(document, page).use { stream ->
                     stream.beginText()
                     stream.setFont(font, 18f)
