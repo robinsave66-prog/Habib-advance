@@ -186,6 +186,16 @@ class PdfSecureRedactionEngine(private val context: Context) {
             val verticalMismatch = averageColorDifference(topColors, bottomColors)
             val horizontalStructure = averageColorVariation(leftColors) + averageColorVariation(rightColors)
             val verticalStructure = averageColorVariation(topColors) + averageColorVariation(bottomColors)
+            // Strong variation along both axes is a sign of a textured/photo background.
+            // Directional interpolation would average that texture into a visible blur,
+            // so fail safely instead of damaging the page with a guessed fill.
+            if (horizontalStructure >= COMPLEX_BACKGROUND_VARIATION &&
+                verticalStructure >= COMPLEX_BACKGROUND_VARIATION) {
+                throw IllegalArgumentException(
+                    "This scanned text is on a detailed or patterned background. " +
+                        "Deletion was cancelled to avoid leaving a blurred patch."
+                )
+            }
             val useHorizontal = horizontalMismatch < verticalMismatch ||
                 (kotlin.math.abs(horizontalMismatch - verticalMismatch) < 2f &&
                     horizontalStructure >= verticalStructure)
@@ -245,7 +255,11 @@ class PdfSecureRedactionEngine(private val context: Context) {
     private fun averageColorVariation(colors: IntArray): Float {
         if (colors.size < 2) return 0f
         return (1 until colors.size).sumOf { index ->
-            kotlin.math.abs(Color.red(colors[index]) - Color.red(colors[index - 1])).toDouble()
+            val current = colors[index]
+            val previous = colors[index - 1]
+            (kotlin.math.abs(Color.red(current) - Color.red(previous)) +
+                kotlin.math.abs(Color.green(current) - Color.green(previous)) +
+                kotlin.math.abs(Color.blue(current) - Color.blue(previous))).toDouble() / 3.0
         }.toFloat() / (colors.size - 1)
     }
 
@@ -325,6 +339,7 @@ class PdfSecureRedactionEngine(private val context: Context) {
         const val POINTS_PER_INCH = 72f
         const val TARGET_DPI = 300f
         const val MAX_BITMAP_PIXELS = 18_000_000L
+        const val COMPLEX_BACKGROUND_VARIATION = 18f
         const val REDACTION_EXPANSION_POINTS = 1.5f
     }
 }
