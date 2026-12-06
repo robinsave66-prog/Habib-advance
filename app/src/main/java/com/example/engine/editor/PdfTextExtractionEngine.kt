@@ -261,9 +261,57 @@ object PdfTextExtractionEngine {
                 matchingLine += word
             }
         }
-        val sorted = lines
-            .sortedBy { line -> line.map { it.bounds.centerY() }.average() }
-            .flatMap { line -> line.sortedBy { it.bounds.left } }
+        // Detect clearly separated text columns before ordering visual lines.
+        // A large gap between word start positions (relative to glyph height) is
+        // a stronger column boundary than a simple top-to-bottom page sort.
+        fun splitIntoColumns(words: List<DetectedPdfWord>): List<List<DetectedPdfWord>> {
+            if (words.size < 2) return listOf(words)
+            val byLeft = words.sortedBy { it.bounds.left }
+            val typicalHeight = words.map { it.bounds.height() }.sorted()
+                .let { it[it.size / 2].coerceAtLeast(1f) }
+            val split = (0 until byLeft.lastIndex)
+                .map { index -> index to (byLeft[index + 1].bounds.left - byLeft[index].bounds.left) }
+                .maxByOrNull { it.second }
+            return if (split != null && split.second > typicalHeight * 6f) {
+                splitIntoColumns(byLeft.subList(0, split.first + 1)) +
+                    splitIntoColumns(byLeft.subList(split.first + 1, byLeft.size))
+            } else listOf(words)
+        }
+
+        val sorted = splitIntoColumns(allWords)
+            .flatMap { columnWords ->
+                val columnLines = mutableListOf<MutableList<DetectedPdfWord>>()
+                columnWords.forEach { word ->
+                    val bounds = word.bounds
+                    val matchingLine = columnLines.minByOrNull { line ->
+                        val lineTop = line.minOf { it.bounds.top }
+                        val lineBottom = line.maxOf { it.bounds.bottom }
+                        val overlap = (minOf(lineBottom, bounds.bottom) - maxOf(lineTop, bounds.top))
+                            .coerceAtLeast(0f)
+                        val minHeight = minOf(lineBottom - lineTop, bounds.height()).coerceAtLeast(1f)
+                        val centerDistance = abs((lineTop + lineBottom) / 2f - bounds.centerY())
+                        if (overlap / minHeight >= 0.35f ||
+                            centerDistance <= max(bounds.height(), lineBottom - lineTop) * 0.35f
+                        ) centerDistance else Float.MAX_VALUE
+                    }
+                    if (matchingLine == null || matchingLine.none { existing ->
+                            val lineTop = matchingLine.minOf { it.bounds.top }
+                            val lineBottom = matchingLine.maxOf { it.bounds.bottom }
+                            val overlap = (minOf(lineBottom, bounds.bottom) - maxOf(lineTop, bounds.top))
+                                .coerceAtLeast(0f)
+                            val minHeight = minOf(lineBottom - lineTop, bounds.height()).coerceAtLeast(1f)
+                            val centerDistance = abs((lineTop + lineBottom) / 2f - bounds.centerY())
+                            overlap / minHeight >= 0.35f ||
+                                centerDistance <= max(bounds.height(), lineBottom - lineTop) * 0.35f
+                        }) {
+                        columnLines += mutableListOf(word)
+                    } else {
+                        matchingLine += word
+                    }
+                }
+                columnLines.sortedBy { line -> line.map { it.bounds.centerY() }.average() }
+                    .flatMap { line -> line.sortedBy { it.bounds.left } }
+            }
         val firstIndex = sorted.indexOfFirst { it.id == startWord.id }
         val lastIndex = sorted.indexOfFirst { it.id == endWord.id }
         if (firstIndex == -1 || lastIndex == -1) return listOf(startWord)
