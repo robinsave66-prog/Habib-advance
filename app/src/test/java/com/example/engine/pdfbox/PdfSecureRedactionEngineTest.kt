@@ -131,6 +131,29 @@ class PdfSecureRedactionEngineTest {
     }
 
     @Test
+    fun complexPatternedBackgroundIsRejectedWithoutChangingPixels() {
+        val bitmap = Bitmap.createBitmap(120, 120, Bitmap.Config.ARGB_8888)
+        try {
+            for (y in 0 until bitmap.height) {
+                val row = IntArray(bitmap.width) { x ->
+                    if ((x + y) % 2 == 0) Color.BLACK else Color.WHITE
+                }
+                bitmap.setPixels(row, 0, row.size, 0, y, row.size, 1)
+            }
+            val before = bitmap.getPixel(60, 60)
+            val error = runCatching {
+                engine.reconstructBackgroundAroundText(
+                    bitmap, listOf(RectF(40f, 40f, 80f, 80f)), 120f, 120f, expansionPoints = 0f
+                )
+            }.exceptionOrNull()
+            assertTrue("Detailed texture must be rejected instead of blurred", error is IllegalArgumentException)
+            assertEquals("A rejected reconstruction must not alter the selected pixels", before, bitmap.getPixel(60, 60))
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    @Test
     fun replacingOneRasterizedPagePreservesUntouchedNativePageText() {
         val output = File(context.cacheDir, "secure-redaction-preserve-pages-test.pdf")
         val bitmap = Bitmap.createBitmap(120, 160, Bitmap.Config.ARGB_8888)
