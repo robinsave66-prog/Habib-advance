@@ -183,6 +183,27 @@ class PdfTextExtractionEngineTest {
     }
 
     @Test
+    fun rangeSelectionKeepsWordsInVisualLineOrderWhenGlyphHeightsDiffer() {
+        val first = DetectedPdfWord(
+            text = "Large", bounds = android.graphics.RectF(10f, 8f, 48f, 28f), pageIndex = 0
+        )
+        val second = DetectedPdfWord(
+            text = "small", bounds = android.graphics.RectF(54f, 13f, 83f, 27f), pageIndex = 0
+        )
+        val third = DetectedPdfWord(
+            text = "next", bounds = android.graphics.RectF(10f, 34f, 42f, 49f), pageIndex = 0
+        )
+        val fourth = DetectedPdfWord(
+            text = "line", bounds = android.graphics.RectF(48f, 35f, 77f, 49f), pageIndex = 0
+        )
+        val shuffled = listOf(fourth, second, third, first)
+        assertEquals(
+            listOf("Large", "small", "next", "line"),
+            PdfTextExtractionEngine.getWordsInRange(first, fourth, shuffled).map { it.text }
+        )
+    }
+
+    @Test
     fun returnsNoFabricatedWordsForBlankPdfPage() {
         runBlocking {
             val blank = File(context.cacheDir, "blank-text-extraction-test.pdf")
