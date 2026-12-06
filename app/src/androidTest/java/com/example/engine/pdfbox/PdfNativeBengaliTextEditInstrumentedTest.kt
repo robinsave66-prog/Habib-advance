@@ -113,4 +113,94 @@ class PdfNativeBengaliTextEditInstrumentedTest {
             output?.delete()
         }
     }
+    @Test
+    fun replacesArabicType0TextWithShapedSearchableGlyphWithoutPageImageOverlay() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        PDFBoxResourceLoader.init(context)
+        val oldText = "مرحبا"
+        val newText = "أهلاً"
+        val arabicFont = listOf(
+            "/system/fonts/NotoNaskhArabicUI-Regular.ttf",
+            "/system/fonts/NotoNaskhArabic-Regular.ttf",
+            "/system/fonts/NotoSansArabic-Regular.ttf",
+            "/system/fonts/NotoSansArabicUI-Regular.ttf"
+        ).map(::File).firstOrNull { it.isFile }
+            ?: throw AssertionError("No supported embedded Arabic test font was found on the Android emulator.")
+        val source = File(context.cacheDir, "native-arabic-source.pdf")
+        var output: File? = null
+        try {
+            PDDocument().use { document ->
+                val page = PDPage(PDRectangle.A4)
+                document.addPage(page)
+                val font = PDType0Font.load(document, arabicFont, true)
+                PDPageContentStream(document, page).use { stream ->
+                    stream.beginText()
+                    stream.setFont(font, 18f)
+                    stream.newLineAtOffset(72f, 700f)
+                    stream.showText(oldText)
+                    stream.endText()
+                }
+                document.save(source)
+            }
+
+            PDDocument.load(source).use { original ->
+                assertTrue(PDFTextStripper().getText(original).contains(oldText))
+            }
+
+            val editedFile = PdfNativeTextEditEngine(context).replaceText(
+                Uri.fromFile(source),
+                pageIndex = 0,
+                oldText = oldText,
+                newText = newText,
+                outputFileName = "native-arabic-edited.pdf"
+            )
+            output = editedFile
+
+            PDDocument.load(editedFile).use { edited ->
+                val extracted = PDFTextStripper().getText(edited)
+                assertTrue("Replacement Arabic Unicode must remain searchable", extracted.contains(newText))
+                assertFalse("Original Arabic text run must be replaced", extracted.contains(oldText))
+                val page = edited.getPage(0)
+                val type3Fonts = page.resources.fontNames.mapNotNull { name ->
+                    page.resources.getFont(name)
+                }.filterIsInstance<PDType3Font>()
+                assertEquals("One Type 3 Arabic glyph should be embedded", 1, type3Fonts.size)
+                assertTrue(
+                    "The Arabic glyph mask must be embedded in the font, not as a page-level image",
+                    page.resources.xObjectNames.none()
+                )
+            }
+
+            ParcelFileDescriptor.open(editedFile, ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
+                PdfRenderer(descriptor).use { renderer ->
+                    val page = renderer.openPage(0)
+                    try {
+                        val bitmap = Bitmap.createBitmap(page.width * 2, page.height * 2, Bitmap.Config.ARGB_8888)
+                        try {
+                            bitmap.eraseColor(Color.WHITE)
+                            page.render(bitmap, null, Matrix().apply { setScale(2f, 2f) }, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            var darkPixels = 0
+                            for (y in 0 until bitmap.height) {
+                                for (x in 0 until bitmap.width) {
+                                    val pixel = bitmap.getPixel(x, y)
+                                    if (Color.red(pixel) < 180 && Color.green(pixel) < 180 && Color.blue(pixel) < 180) {
+                                        darkPixels++
+                                    }
+                                }
+                            }
+                            assertTrue("Native Arabic Type 3 glyph must render visible pixels", darkPixels > 40)
+                        } finally {
+                            bitmap.recycle()
+                        }
+                    } finally {
+                        page.close()
+                    }
+                }
+            }
+        } finally {
+            source.delete()
+            output?.delete()
+        }
+    }
+
 }
