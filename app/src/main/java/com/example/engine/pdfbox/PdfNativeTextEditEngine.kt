@@ -51,12 +51,17 @@ class PdfNativeTextEditEngine(private val context: Context) {
         require(pageIndex >= 0) { "Page index cannot be negative." }
         require(oldText.isNotBlank()) { "Select some existing PDF text first." }
         val hasBengaliText = containsBengali(oldText) || containsBengali(newText)
-        // Empty replacement is deletion, not Bengali text insertion. Route deletion through
-        // the original content-stream path so app-generated Type 3 Bengali glyphs can be removed.
-        val bengaliEdit = hasBengaliText && newText.isNotEmpty()
-        if (bengaliEdit) {
-            require(containsBengali(oldText) && containsBengali(newText)) {
-                "Bengali native editing requires Bengali text in both the selected phrase and replacement."
+        val hasArabicText = containsArabic(oldText) || containsArabic(newText)
+        // Empty replacement is deletion, not Unicode-script insertion. Route it through the
+        // original content-stream path so existing Type 3 glyphs can also be removed safely.
+        val complexScriptEdit = (hasBengaliText || hasArabicText) && newText.isNotEmpty()
+        if (complexScriptEdit) {
+            val matchingBengali = containsBengali(oldText) && containsBengali(newText) &&
+                !containsArabic(oldText) && !containsArabic(newText)
+            val matchingArabic = containsArabic(oldText) && containsArabic(newText) &&
+                !containsBengali(oldText) && !containsBengali(newText)
+            require(matchingBengali || matchingArabic) {
+                "Native Unicode editing requires the selected phrase and replacement to use the same supported script (Bengali or Arabic)."
             }
         } else if (newText.isNotEmpty()) {
             require(isSupportedSimpleText(oldText) && isSupportedSimpleText(newText)) {
@@ -77,7 +82,7 @@ class PdfNativeTextEditEngine(private val context: Context) {
                     "The selected page does not exist."
                 }
                 val page = document.getPage(pageIndex)
-                if (bengaliEdit) {
+                if (complexScriptEdit) {
                     PdfBengaliNativeTextEngine(context).replace(document, page, oldText, newText)
                 } else {
                 val parser = PDFStreamParser(page)
@@ -390,6 +395,9 @@ class PdfNativeTextEditEngine(private val context: Context) {
 
     private fun containsBengali(value: String): Boolean =
         value.any { it.code in 0x0980..0x09FF }
+
+    private fun containsArabic(value: String): Boolean =
+        value.any { it.code in 0x0600..0x06FF || it.code in 0x0750..0x077F || it.code in 0x08A0..0x08FF }
 
     private fun isSupportedSimpleText(value: String): Boolean {
         if (value.isEmpty()) return false
