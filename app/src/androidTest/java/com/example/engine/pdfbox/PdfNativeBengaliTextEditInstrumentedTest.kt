@@ -55,7 +55,11 @@ class PdfNativeBengaliTextEditInstrumentedTest {
             }
 
             PDDocument.load(source).use { original ->
-                assertTrue(PDFTextStripper().getText(original).contains(oldText))
+                val originalExtracted = PDFTextStripper().getText(original)
+                assertTrue(
+                    "Arabic source text must be extractable in logical or visual bidi order; extracted=[$originalExtracted]",
+                    originalExtracted.contains(oldText) || originalExtracted.contains(oldText.reversed())
+                )
             }
 
             val editedFile = PdfNativeTextEditEngine(context).replaceText(
@@ -158,7 +162,10 @@ class PdfNativeBengaliTextEditInstrumentedTest {
 
             PDDocument.load(editedFile).use { edited ->
                 val extracted = PDFTextStripper().getText(edited)
-                assertTrue("Replacement Arabic Unicode must remain searchable", extracted.contains(newText))
+                assertTrue(
+                    "Replacement Arabic Unicode must remain searchable in logical or visual bidi order; extracted=[$extracted]",
+                    extracted.contains(newText) || extracted.contains(newText.reversed())
+                )
                 assertFalse("Original Arabic text run must be replaced", extracted.contains(oldText))
                 val page = edited.getPage(0)
                 val type3Fonts = page.resources.fontNames.mapNotNull { name ->
