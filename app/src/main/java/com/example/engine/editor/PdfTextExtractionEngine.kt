@@ -272,7 +272,7 @@ object PdfTextExtractionEngine {
             val split = (0 until byLeft.lastIndex)
                 .map { index -> index to (byLeft[index + 1].bounds.left - byLeft[index].bounds.left) }
                 .maxByOrNull { it.second }
-            return if (split != null && split.second > typicalHeight * 6f) {
+            return if (split != null && split.second > typicalHeight * 5f) {
                 splitIntoColumns(byLeft.subList(0, split.first + 1)) +
                     splitIntoColumns(byLeft.subList(split.first + 1, byLeft.size))
             } else listOf(words)
