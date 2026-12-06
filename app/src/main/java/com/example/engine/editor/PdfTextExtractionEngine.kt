@@ -229,7 +229,41 @@ object PdfTextExtractionEngine {
         endWord: DetectedPdfWord,
         allWords: List<DetectedPdfWord>
     ): List<DetectedPdfWord> {
-        val sorted = allWords.sortedWith(compareBy<DetectedPdfWord> { it.bounds.top }.thenBy { it.bounds.left })
+        // Group glyph boxes into visual lines before sorting words horizontally.
+        // Sorting only by top then left can reorder words when font sizes or glyph
+        // ascenders differ slightly within the same printed line.
+        val lines = mutableListOf<MutableList<DetectedPdfWord>>()
+        allWords.forEach { word ->
+            val bounds = word.bounds
+            val matchingLine = lines.minByOrNull { line ->
+                val lineTop = line.minOf { it.bounds.top }
+                val lineBottom = line.maxOf { it.bounds.bottom }
+                val overlap = (minOf(lineBottom, bounds.bottom) - maxOf(lineTop, bounds.top))
+                    .coerceAtLeast(0f)
+                val minHeight = minOf(lineBottom - lineTop, bounds.height()).coerceAtLeast(1f)
+                val centerDistance = abs((lineTop + lineBottom) / 2f - bounds.centerY())
+                if (overlap / minHeight >= 0.35f ||
+                    centerDistance <= max(bounds.height(), lineBottom - lineTop) * 0.35f
+                ) centerDistance else Float.MAX_VALUE
+            }
+            if (matchingLine == null || matchingLine.none { existing ->
+                    val lineTop = matchingLine.minOf { it.bounds.top }
+                    val lineBottom = matchingLine.maxOf { it.bounds.bottom }
+                    val overlap = (minOf(lineBottom, bounds.bottom) - maxOf(lineTop, bounds.top))
+                        .coerceAtLeast(0f)
+                    val minHeight = minOf(lineBottom - lineTop, bounds.height()).coerceAtLeast(1f)
+                    val centerDistance = abs((lineTop + lineBottom) / 2f - bounds.centerY())
+                    overlap / minHeight >= 0.35f ||
+                        centerDistance <= max(bounds.height(), lineBottom - lineTop) * 0.35f
+                }) {
+                lines += mutableListOf(word)
+            } else {
+                matchingLine += word
+            }
+        }
+        val sorted = lines
+            .sortedBy { line -> line.map { it.bounds.centerY() }.average() }
+            .flatMap { line -> line.sortedBy { it.bounds.left } }
         val firstIndex = sorted.indexOfFirst { it.id == startWord.id }
         val lastIndex = sorted.indexOfFirst { it.id == endWord.id }
         if (firstIndex == -1 || lastIndex == -1) return listOf(startWord)
