@@ -137,9 +137,11 @@ class PdfSecureRedactionEngine(private val context: Context) {
     }
 
     /**
-     * Estimates a smooth local page background from narrow strips just outside the
-     * selected text rectangle. This is useful for plain paper and gentle gradients;
-     * it is not texture-aware inpainting and must not be presented as such.
+     * Reconstructs a local background from narrow strips outside the selected text.
+     * Directional interpolation preserves simple horizontal/vertical page structure
+     * (such as rules and table lines) better than blending both axes together. It is
+     * still not general-purpose texture-aware inpainting; complex photographs,
+     * patterned paper and intersecting graphics require a dedicated inpainting engine.
      */
     internal fun reconstructBackgroundAroundText(
         bitmap: Bitmap,
@@ -176,14 +178,28 @@ class PdfSecureRedactionEngine(private val context: Context) {
             val leftColors = IntArray(height) { y -> averageHorizontal(bitmap, leftX, left.coerceAtMost(bitmap.width), top + y) }
             val rightColors = IntArray(height) { y -> averageHorizontal(bitmap, right.coerceAtLeast(0), (rightX + 1).coerceAtMost(bitmap.width), top + y) }
 
+            // Interpolate along the axis whose opposing borders best agree. When the
+            // border differences tie, prefer the axis carrying more visible structure;
+            // this keeps horizontal/vertical rules continuous instead of averaging them
+            // into a soft grey blur.
+            val horizontalMismatch = averageColorDifference(leftColors, rightColors)
+            val verticalMismatch = averageColorDifference(topColors, bottomColors)
+            val horizontalStructure = averageColorVariation(leftColors) + averageColorVariation(rightColors)
+            val verticalStructure = averageColorVariation(topColors) + averageColorVariation(bottomColors)
+            val useHorizontal = horizontalMismatch < verticalMismatch ||
+                (kotlin.math.abs(horizontalMismatch - verticalMismatch) < 2f &&
+                    horizontalStructure >= verticalStructure)
+
             for (y in 0 until height) {
                 val ty = if (height <= 1) 0f else y.toFloat() / (height - 1)
                 val row = IntArray(width)
                 for (x in 0 until width) {
                     val tx = if (width <= 1) 0f else x.toFloat() / (width - 1)
-                    val vertical = blend(topColors[x], bottomColors[x], ty)
-                    val horizontal = blend(leftColors[y], rightColors[y], tx)
-                    row[x] = blend(vertical, horizontal, 0.5f)
+                    row[x] = if (useHorizontal) {
+                        blend(leftColors[y], rightColors[y], tx)
+                    } else {
+                        blend(topColors[x], bottomColors[x], ty)
+                    }
                 }
                 bitmap.setPixels(row, 0, width, left, top + y, width, 1)
             }
@@ -212,6 +228,25 @@ class PdfSecureRedactionEngine(private val context: Context) {
         }
         val n = (end - start).toLong()
         return Color.argb((a / n).toInt(), (r / n).toInt(), (g / n).toInt(), (b / n).toInt())
+    }
+
+    private fun averageColorDifference(first: IntArray, second: IntArray): Float {
+        if (first.isEmpty() || second.isEmpty()) return Float.MAX_VALUE
+        val count = minOf(first.size, second.size)
+        return (0 until count).sumOf { index ->
+            val a = first[index]
+            val b = second[index]
+            (kotlin.math.abs(Color.red(a) - Color.red(b)) +
+                kotlin.math.abs(Color.green(a) - Color.green(b)) +
+                kotlin.math.abs(Color.blue(a) - Color.blue(b))).toDouble()
+        }.toFloat() / count
+    }
+
+    private fun averageColorVariation(colors: IntArray): Float {
+        if (colors.size < 2) return 0f
+        return (1 until colors.size).sumOf { index ->
+            kotlin.math.abs(Color.red(colors[index]) - Color.red(colors[index - 1])).toDouble()
+        }.toFloat() / (colors.size - 1)
     }
 
     private fun blend(first: Int, second: Int, fraction: Float): Int {
