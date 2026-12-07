@@ -19,8 +19,8 @@ test "$api_level" = "30"
 test "$boot_completed" = "1"
 
 adb logcat -c
-echo "Running Form XObject PDF compatibility test..."
-gradle --no-configuration-cache connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.example.engine.pdfbox.PdfCraftNativeTextEditEngineInstrumentedTest#editsTextInsideAFormXObject
+echo "Running embedded Type0 font and ToUnicode compatibility test..."
+gradle --no-configuration-cache connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.example.engine.pdfbox.PdfCraftNativeTextEditEngineInstrumentedTest#preservesEmbeddedSourceFontInMixedFontParagraph
 
 echo "=== PdfCraft style diagnostics ==="
 adb logcat -d -v threadtime -s PdfCraftStyleRange:I
