@@ -740,6 +740,62 @@ class PdfCraftNativeTextEditEngineInstrumentedTest {
     }
 
     @Test
+    fun appStyleWordSelectionCanReplaceEnglishAcrossSeparateTextRuns() = runBlocking {
+        val source = File(context.cacheDir, "pdfcraft-app-selection-source-${System.nanoTime()}.pdf")
+        PDDocument().use { document ->
+            val page = PDPage(PDRectangle(420f, 600f))
+            document.addPage(page)
+            PDPageContentStream(document, page).use { stream ->
+                stream.beginText()
+                stream.setFont(PDType1Font.HELVETICA, 14f)
+                stream.newLineAtOffset(52f, 520f)
+                // Simulate separately emitted text runs with natural word spacing.
+                stream.showText("Start ")
+                stream.showText("original")
+                stream.showText(" phrase")
+                stream.showText(" End")
+                stream.endText()
+            }
+            document.save(source)
+        }
+
+        // This is the same native-word extraction and range-selection path used by the app.
+        val extractedWords = com.example.engine.editor.PdfTextExtractionEngine.extractWordsFromPage(
+            context = context,
+            pageBitmap = null,
+            pageIndex = 0,
+            pageWidthPt = 420,
+            pageHeightPt = 600,
+            sourceUri = Uri.fromFile(source)
+        )
+        val targetWords = extractedWords.filter { it.text == "original" || it.text == "phrase" }
+            .sortedBy { it.bounds.left }
+        assertEquals("original phrase", targetWords.joinToString(" ") { it.text })
+        assertEquals(2, targetWords.size)
+
+        val selectionBounds = RectF(
+            targetWords.minOf { it.bounds.left },
+            targetWords.minOf { it.bounds.top },
+            targetWords.maxOf { it.bounds.right },
+            targetWords.maxOf { it.bounds.bottom }
+        )
+        val output = engine.replaceText(
+            sourceUri = Uri.fromFile(source),
+            pageIndex = 0,
+            oldText = targetWords.joinToString(" ") { it.text }.trim(),
+            newText = "updated English phrase",
+            outputFileName = "pdfcraft-app-selection-output.pdf",
+            selectionBounds = selectionBounds
+        )
+        PDDocument.load(output).use { edited ->
+            val extracted = PDFTextStripper().getText(edited)
+            assertTrue("App-style selected text must be replaced; extracted=[$extracted]",
+                extracted.contains("Start updated English phrase End"))
+            assertFalse(extracted.contains("Start original phrase End"))
+        }
+    }
+
+    @Test
     fun replacesEnglishPhraseSplitAcrossSeparateTjOperators() = runBlocking {
         val source = File(context.cacheDir, "pdfcraft-separate-tj-source-${System.nanoTime()}.pdf")
         PDDocument().use { document ->
