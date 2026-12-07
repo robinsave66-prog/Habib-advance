@@ -739,6 +739,51 @@ class PdfCraftNativeTextEditEngineInstrumentedTest {
         return source
     }
 
+    @Test
+    fun replacesEnglishPhraseSplitAcrossSeparateTjOperators() = runBlocking {
+        val source = File(context.cacheDir, "pdfcraft-separate-tj-source-${System.nanoTime()}.pdf")
+        PDDocument().use { document ->
+            val page = PDPage(PDRectangle(420f, 600f))
+            document.addPage(page)
+            PDPageContentStream(document, page).use { stream ->
+                stream.beginText()
+                stream.setFont(PDType1Font.HELVETICA, 12f)
+                stream.newLineAtOffset(40f, 540f)
+                // Each showText call writes a distinct Tj operator, as found in PDFs
+                // that split a visually continuous English phrase into separate runs.
+                stream.showText("Start ")
+                stream.showText("original")
+                stream.showText(" phrase")
+                stream.showText(" End")
+                stream.endText()
+            }
+            document.save(source)
+        }
+
+        PDDocument.load(source).use { original ->
+            assertTrue(
+                "Fixture must expose the complete phrase to text extraction",
+                PDFTextStripper().getText(original).contains("Start original phrase End")
+            )
+        }
+        val bounds = findOccurrenceBounds(source, "original phrase", occurrence = 0)
+        val output = engine.replaceText(
+            sourceUri = Uri.fromFile(source),
+            pageIndex = 0,
+            oldText = "original phrase",
+            newText = "updated English phrase",
+            outputFileName = "pdfcraft-separate-tj-edit-test.pdf",
+            selectionBounds = bounds
+        )
+        PDDocument.load(output).use { edited ->
+            val extracted = PDFTextStripper().getText(edited)
+            assertTrue("Replacement across separate Tj operators must be searchable: [$extracted]",
+                extracted.contains("Start updated English phrase End"))
+            assertFalse("The original selected phrase must be removed",
+                extracted.contains("Start original phrase End"))
+        }
+    }
+
     private fun normalizeFontIdentityForTest(name: String): String =
         name.substringAfterLast('+').lowercase().filter { it.isLetterOrDigit() }
 
