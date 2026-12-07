@@ -279,6 +279,53 @@ class PdfCraftNativeTextEditEngineInstrumentedTest {
     }
 
     @Test
+    fun editsUnicodeLatinTextThroughEmbeddedType0ToUnicodeMap() = runBlocking {
+        val source = File(context.cacheDir, "pdfcraft-to-unicode-source-${System.nanoTime()}.pdf")
+        val systemFont = File("/system/fonts/Roboto-Regular.ttf")
+        assertTrue("The Android test emulator must provide its Roboto font", systemFont.isFile)
+        PDDocument().use { document ->
+            val page = PDPage(PDRectangle(520f, 600f))
+            document.addPage(page)
+            val embeddedFont = systemFont.inputStream().use { PDType0Font.load(document, it) }
+            PDPageContentStream(document, page).use { stream ->
+                stream.beginText()
+                stream.newLineAtOffset(52f, 520f)
+                stream.setFont(embeddedFont, 15f)
+                stream.showText("Start Crème brûlée — résumé End")
+                stream.endText()
+            }
+            document.save(source)
+        }
+
+        val sourceText = PDDocument.load(source).use { PDFTextStripper().getText(it) }
+        assertTrue("Fixture must expose Unicode through its ToUnicode map: [$sourceText]", sourceText.contains("Crème brûlée — résumé"))
+        val bounds = findOccurrenceBounds(source, "Crème brûlée", occurrence = 0)
+        val before = readGlyphs(source)
+        val output = engine.replaceText(
+            sourceUri = Uri.fromFile(source),
+            pageIndex = 0,
+            oldText = "Crème brûlée",
+            newText = "Déjà vu",
+            outputFileName = "pdfcraft-to-unicode-edit-test.pdf",
+            selectionBounds = bounds
+        )
+        val after = readGlyphs(output)
+        val originalTarget = before.first { it.unicode == "C" }
+        val replacementStart = after.first { it.unicode == "D" }
+        assertEquals(
+            "Unicode replacement must retain the embedded Type0 font",
+            normalizeFontIdentityForTest(originalTarget.fontName),
+            normalizeFontIdentityForTest(replacementStart.fontName)
+        )
+        assertEquals("Unicode replacement must retain the source font size", 15f, replacementStart.fontSize, 0.01f)
+        PDDocument.load(output).use { edited ->
+            val extracted = PDFTextStripper().getText(edited)
+            assertTrue("Edited Unicode text must remain searchable after reopening: [$extracted]", extracted.contains("Start Déjà vu — résumé End"))
+            assertFalse(extracted.contains("Crème brûlée"))
+        }
+    }
+
+    @Test
     fun preservesRegularFontStyleOnInsertedReplacementText() = runBlocking {
         val source = File(context.cacheDir, "pdfcraft-regular-style-source-${System.nanoTime()}.pdf")
         PDDocument().use { document ->
