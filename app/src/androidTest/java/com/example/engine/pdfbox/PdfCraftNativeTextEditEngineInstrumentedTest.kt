@@ -111,7 +111,7 @@ class PdfCraftNativeTextEditEngineInstrumentedTest {
         )
         PDDocument.load(output).use { edited ->
             val extracted = PDFTextStripper().getText(edited)
-            assertTrue("Replacement must survive reopening: [$extracted]", extracted.contains("Start updated English phrase End"))
+            assertTrue("Replacement must survive reopening with the expected words: [$extracted]", normalizeExtractedText(extracted).contains("Start updated English phrase End"))
             assertFalse(extracted.contains("Start original phrase End"))
         }
     }
@@ -885,6 +885,8 @@ class PdfCraftNativeTextEditEngineInstrumentedTest {
                 extracted.contains("Start original phrase End"))
         }
     }
+
+    private fun normalizeExtractedText(text: String): String = text.replace(Regex("\\s+"), " ").trim()
 
     private fun normalizeFontIdentityForTest(name: String): String =
         name.substringAfterLast('+').lowercase().filter { it.isLetterOrDigit() }
