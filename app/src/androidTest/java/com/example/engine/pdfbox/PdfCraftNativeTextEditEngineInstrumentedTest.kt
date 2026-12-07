@@ -71,6 +71,52 @@ class PdfCraftNativeTextEditEngineInstrumentedTest {
     }
 
     @Test
+    fun editsEnglishParagraphAcrossSeparatePageContentStreams() = runBlocking {
+        val source = File(context.cacheDir, "pdfcraft-multiple-streams-source-${System.nanoTime()}.pdf")
+        PDDocument().use { document ->
+            val page = PDPage(PDRectangle(420f, 600f))
+            document.addPage(page)
+            PDPageContentStream(document, page).use { stream ->
+                stream.beginText()
+                stream.setFont(PDType1Font.HELVETICA, 12f)
+                stream.newLineAtOffset(52f, 520f)
+                stream.showText("Start original ")
+                stream.endText()
+            }
+            PDPageContentStream(
+                document,
+                page,
+                PDPageContentStream.AppendMode.APPEND,
+                true,
+                true
+            ).use { stream ->
+                stream.beginText()
+                stream.setFont(PDType1Font.HELVETICA, 12f)
+                stream.newLineAtOffset(52f, 504f)
+                stream.showText("phrase End")
+                stream.endText()
+            }
+            document.save(source)
+        }
+
+        val sourceText = PDDocument.load(source).use { PDFTextStripper().getText(it) }
+        assertTrue("Fixture must contain both separate content streams", sourceText.contains("Start original") && sourceText.contains("phrase End"))
+
+        val output = engine.replaceText(
+            sourceUri = Uri.fromFile(source),
+            pageIndex = 0,
+            oldText = "original phrase",
+            newText = "updated English phrase",
+            outputFileName = "pdfcraft-multiple-content-streams-test.pdf"
+        )
+        PDDocument.load(output).use { edited ->
+            val extracted = PDFTextStripper().getText(edited)
+            assertTrue("Replacement must survive reopening: [$extracted]", extracted.contains("Start updated English phrase End"))
+            assertFalse(extracted.contains("Start original phrase End"))
+        }
+    }
+
+    @Test
     fun uniquelyMatchedTextCanBeEditedWhenTapBoundsSlightlyMissParagraph() = runBlocking {
         val source = createPdf("Start original phrase End")
         val output = engine.replaceText(
