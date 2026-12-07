@@ -55,11 +55,7 @@ class PdfNativeBengaliTextEditInstrumentedTest {
             }
 
             PDDocument.load(source).use { original ->
-                val originalExtracted = PDFTextStripper().getText(original)
-                assertTrue(
-                    "Arabic source text must be extractable in logical or visual bidi order; extracted=[$originalExtracted]",
-                    originalExtracted.contains(oldText) || originalExtracted.contains(oldText.reversed())
-                )
+                assertTrue(PDFTextStripper().getText(original).contains(oldText))
             }
 
             val editedFile = PdfNativeTextEditEngine(context).replaceText(
@@ -148,7 +144,11 @@ class PdfNativeBengaliTextEditInstrumentedTest {
             }
 
             PDDocument.load(source).use { original ->
-                assertTrue(PDFTextStripper().getText(original).contains(oldText))
+                val originalExtracted = PDFTextStripper().getText(original)
+                assertTrue(
+                    "Arabic source text must be extractable in logical or visual bidi order; extracted=[$originalExtracted]",
+                    originalExtracted.contains(oldText) || originalExtracted.contains(oldText.reversed())
+                )
             }
 
             val editedFile = PdfNativeTextEditEngine(context).replaceText(
