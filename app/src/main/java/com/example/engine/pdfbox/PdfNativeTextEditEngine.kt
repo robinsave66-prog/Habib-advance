@@ -406,7 +406,12 @@ class PdfNativeTextEditEngine(private val context: Context) {
             val codePoint = value.codePointAt(offset)
             val supported = codePoint in 0x20..0x7E ||
                 codePoint in 0x00A0..0x024F ||
-                codePoint in 0x2000..0x206F
+                codePoint in 0x0300..0x036F || // Combining diacritical marks used by decomposed Latin text.
+                codePoint in 0x1E00..0x1EFF || // Latin Extended Additional (e.g. Vietnamese).
+                codePoint in 0x2000..0x206F ||
+                codePoint in 0x2C60..0x2C7F || // Latin Extended-C.
+                codePoint in 0xA720..0xA7FF || // Latin Extended-D.
+                codePoint in 0xAB30..0xAB6F
             if (!supported) return false
             offset += Character.charCount(codePoint)
         }
