@@ -112,6 +112,8 @@ class PdfSecureRedactionEngine(private val context: Context) {
         // not only those on pages whose visible content is rasterized.
         for (page in document.pages) {
             page.cosObject.removeItem(COSName.ANNOTS)
+            page.cosObject.removeItem(COSName.AA)
+            page.cosObject.removeItem(COSName.getPDFName("AF"))
         }
         val catalog = document.documentCatalog.cosObject
         // /AcroForm contains the interactive form field tree. /Names may contain
@@ -119,6 +121,9 @@ class PdfSecureRedactionEngine(private val context: Context) {
         catalog.removeItem(COSName.ACRO_FORM)
         catalog.removeItem(COSName.NAMES)
         catalog.removeItem(COSName.METADATA)
+        catalog.removeItem(COSName.AA)
+        catalog.removeItem(COSName.OPEN_ACTION)
+        catalog.removeItem(COSName.getPDFName("AF"))
         // Remove the complete Info dictionary so title, author, subject, keywords,
         // creator, producer, and custom document properties are not retained.
         document.documentInformation.cosObject.clear()
