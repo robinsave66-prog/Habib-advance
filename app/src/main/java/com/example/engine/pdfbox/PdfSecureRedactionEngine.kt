@@ -23,8 +23,8 @@ import java.io.FileOutputStream
 import kotlin.math.roundToInt
 
 /**
- * Creates a new image-only PDF. Source page content streams, selectable text, annotations,
- * forms, document metadata and embedded files are not copied into the output document.
+ * Rasterizes pages with selected redactions and preserves untouched page content. All page
+ * annotations, interactive forms, document metadata and embedded-file name trees are stripped.
  */
 class PdfSecureRedactionEngine(private val context: Context) {
 
