@@ -326,14 +326,54 @@ class PdfCraftNativeTextEditEngineInstrumentedTest {
     }
 
     @Test
-    fun editsVietnameseLatinExtendedAdditionalTextWithEmbeddedType0Font() = runBlocking {
-        val source = File(context.cacheDir, "pdfcraft-vietnamese-source-${System.nanoTime()}.pdf")
+    fun rejectsVietnameseReplacementWhenSubsetFontLacksNewGlyphs() = runBlocking {
+        val source = File(context.cacheDir, "pdfcraft-vietnamese-subset-source-${System.nanoTime()}.pdf")
         val systemFont = File("/system/fonts/Roboto-Regular.ttf")
         assertTrue("The Android test emulator must provide its Roboto font", systemFont.isFile)
         PDDocument().use { document ->
             val page = PDPage(PDRectangle(520f, 600f))
             document.addPage(page)
+            // Default loading embeds a subset containing only the source phrase's glyphs.
             val embeddedFont = systemFont.inputStream().use { PDType0Font.load(document, it) }
+            PDPageContentStream(document, page).use { stream ->
+                stream.beginText()
+                stream.newLineAtOffset(52f, 520f)
+                stream.setFont(embeddedFont, 15f)
+                stream.showText("Start Tiếng Việt End")
+                stream.endText()
+            }
+            document.save(source)
+        }
+
+        val result = runCatching {
+            PdfNativeTextEditEngine(context).replaceText(
+                sourceUri = Uri.fromFile(source),
+                pageIndex = 0,
+                oldText = "Tiếng Việt",
+                newText = "Tiếng Việt mới",
+                outputFileName = "pdfcraft-vietnamese-subset-rejection-test.pdf"
+            )
+        }
+        assertTrue("A subset font without the new 'm' glyph must be rejected safely", result.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(
+            "The error must explain the missing embedded-font glyph limitation",
+            result.exceptionOrNull()?.message.orEmpty().contains("embedded PDF font does not contain every character")
+        )
+        PDDocument.load(source).use { original ->
+            assertTrue(PDFTextStripper().getText(original).contains("Start Tiếng Việt End"))
+        }
+    }
+
+    @Test
+    fun editsVietnameseLatinExtendedAdditionalTextWithFullEmbeddedType0Font() = runBlocking {
+        val source = File(context.cacheDir, "pdfcraft-vietnamese-fullfont-source-${System.nanoTime()}.pdf")
+        val systemFont = File("/system/fonts/Roboto-Regular.ttf")
+        assertTrue("The Android test emulator must provide its Roboto font", systemFont.isFile)
+        PDDocument().use { document ->
+            val page = PDPage(PDRectangle(520f, 600f))
+            document.addPage(page)
+            // Embed the complete font so the replacement phrase can use glyphs not in the source phrase.
+            val embeddedFont = systemFont.inputStream().use { PDType0Font.load(document, it, false) }
             PDPageContentStream(document, page).use { stream ->
                 stream.beginText()
                 stream.newLineAtOffset(52f, 520f)
