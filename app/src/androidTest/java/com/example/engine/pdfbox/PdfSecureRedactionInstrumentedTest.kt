@@ -54,6 +54,11 @@ class PdfSecureRedactionInstrumentedTest {
             }
             page.cosObject.setItem(COSName.ANNOTS, COSArray().apply { add(annotation) })
             document.documentCatalog.cosObject.setItem(COSName.ACRO_FORM, COSDictionary())
+            document.documentCatalog.cosObject.setItem(COSName.AA, COSDictionary())
+            document.documentCatalog.cosObject.setItem(COSName.OPEN_ACTION, COSDictionary())
+            document.documentCatalog.cosObject.setItem(COSName.getPDFName("AF"), COSArray())
+            page.cosObject.setItem(COSName.AA, COSDictionary())
+            page.cosObject.setItem(COSName.getPDFName("AF"), COSArray())
             document.documentCatalog.cosObject.setItem(COSName.NAMES, COSDictionary().apply {
                 setItem(COSName.EMBEDDED_FILES, COSDictionary())
             })
@@ -75,6 +80,10 @@ class PdfSecureRedactionInstrumentedTest {
                 assertTrue("AcroForm must be removed", !catalog.containsKey(COSName.ACRO_FORM))
                 assertTrue("Name trees and embedded files must be removed", !catalog.containsKey(COSName.NAMES))
                 assertTrue("XMP metadata must be removed", !catalog.containsKey(COSName.METADATA))
+                assertTrue("Catalog actions must be removed", !catalog.containsKey(COSName.AA) && !catalog.containsKey(COSName.OPEN_ACTION))
+                assertTrue("Associated embedded files must be removed", !catalog.containsKey(COSName.getPDFName("AF")))
+                assertTrue("Page actions and associated files must be removed",
+                    redacted.pages.all { !it.cosObject.containsKey(COSName.AA) && !it.cosObject.containsKey(COSName.getPDFName("AF")) })
                 assertTrue("Document information must be cleared",
                     redacted.documentInformation.cosObject.keySet().isEmpty())
             }
