@@ -25,5 +25,8 @@ gradle --no-configuration-cache connectedDebugAndroidTest -Pandroid.testInstrume
 echo "Running custom Type 3 Encoding/Differences + ToUnicode regression test..."
 gradle --no-configuration-cache connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.example.engine.pdfbox.PdfCraftNativeTextEditEngineInstrumentedTest#deletesAppGeneratedType3TextUsingItsToUnicodeMapping
 
+echo "Running Vietnamese Latin Extended Additional Type0 regression test..."
+gradle --no-configuration-cache connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.example.engine.pdfbox.PdfCraftNativeTextEditEngineInstrumentedTest#editsVietnameseLatinExtendedTextWithEmbeddedType0Font
+
 echo "=== PdfCraft style diagnostics ==="
 adb logcat -d -v threadtime -s PdfCraftStyleRange:I
