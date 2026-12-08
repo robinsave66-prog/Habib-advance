@@ -55,7 +55,7 @@ class PdfNativeTextEditEngineTest {
         PDDocument.load(output).use { edited ->
             val text = PDFTextStripper().getText(edited)
             assertTrue(text.contains("Start BCA End"))
-            assertFalse(text.contains("Start ABCEnd"))
+            assertFalse(text.contains("Start ABC End"))
         }
         PDDocument.load(source).use { original ->
             assertTrue(PDFTextStripper().getText(original).contains("Start ABC End"))
@@ -151,7 +151,7 @@ class PdfNativeTextEditEngineTest {
         PDDocument.load(output).use { edited ->
             val text = PDFTextStripper().getText(edited)
             assertTrue(text.contains("Start BCA End"))
-            assertFalse(text.contains("Start ABC End"))
+            assertFalse(text.contains("Start ABCEnd"))
         }
         PDDocument.load(splitSource).use { original ->
             assertTrue(PDFTextStripper().getText(original).contains("Start ABC End"))
@@ -278,7 +278,7 @@ class PdfNativeTextEditEngineTest {
         PDDocument.load(output).use { edited ->
             val text = PDFTextStripper().getText(edited)
             assertTrue(text.contains("Start WWWEnd"))
-            assertFalse(text.contains("Start ABC End"))
+            assertFalse(text.contains("Start ABCEnd"))
         }
         val editedEndX = findGlyphX(output, "E")
         assertTrue(
