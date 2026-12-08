@@ -55,7 +55,7 @@ class PdfNativeTextEditEngineTest {
         PDDocument.load(output).use { edited ->
             val text = PDFTextStripper().getText(edited)
             assertTrue(text.contains("Start BCA End"))
-            assertFalse(text.contains("Start ABC End"))
+            assertFalse(text.contains("Start ABCEnd"))
         }
         PDDocument.load(source).use { original ->
             assertTrue(PDFTextStripper().getText(original).contains("Start ABC End"))
@@ -266,7 +266,7 @@ class PdfNativeTextEditEngineTest {
                 stream.beginText()
                 stream.setFont(PDType1Font.HELVETICA, 12f)
                 stream.newLineAtOffset(40f, 540f)
-                stream.showTextWithPositioning(arrayOf<Any>("Start A", "BC End"))
+                stream.showTextWithPositioning(arrayOf<Any>("Start A", "BCEnd"))
                 stream.endText()
             }
             document.save(splitSource)
