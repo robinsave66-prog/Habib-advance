@@ -9,6 +9,7 @@ import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.cos.COSName
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
@@ -54,6 +55,7 @@ class PdfSecureRedactionEngine(private val context: Context) {
             }
 
             PDDocument.load(source).use { outputDocument ->
+                stripInteractiveAndPrivateDocumentData(outputDocument)
                 for (pageIndex in redactionsByPage.keys.sorted()) {
                     val page = renderer.openPage(pageIndex)
                     var bitmap: Bitmap? = null
@@ -102,6 +104,24 @@ class PdfSecureRedactionEngine(private val context: Context) {
             try { descriptor?.close() } catch (_: Exception) {}
             source.delete()
         }
+    }
+
+    /** Removes interactive objects and document-level private data before saving flattened pages. */
+    internal fun stripInteractiveAndPrivateDocumentData(document: PDDocument) {
+        // Widget annotations are stored in page /Annots; remove all annotations,
+        // not only those on pages whose visible content is rasterized.
+        for (page in document.pages) {
+            page.cosObject.removeItem(COSName.ANNOTS)
+        }
+        val catalog = document.documentCatalog.cosObject
+        // /AcroForm contains the interactive form field tree. /Names may contain
+        // EmbeddedFiles and other document-level name trees. /Metadata is XMP.
+        catalog.removeItem(COSName.ACRO_FORM)
+        catalog.removeItem(COSName.NAMES)
+        catalog.removeItem(COSName.METADATA)
+        // Remove the complete Info dictionary so title, author, subject, keywords,
+        // creator, producer, and custom document properties are not retained.
+        document.documentInformation.cosObject.clear()
     }
 
     internal fun applyRedactionRectangles(
