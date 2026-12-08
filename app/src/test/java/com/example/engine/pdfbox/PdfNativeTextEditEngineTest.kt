@@ -139,7 +139,7 @@ class PdfNativeTextEditEngineTest {
                 stream.beginText()
                 stream.setFont(PDType1Font.HELVETICA, 12f)
                 stream.newLineAtOffset(40f, 540f)
-                stream.showTextWithPositioning(arrayOf<Any>("Start A", "BCEnd"))
+                stream.showTextWithPositioning(arrayOf<Any>("Start A", "BC End"))
                 stream.endText()
             }
             document.save(splitSource)
