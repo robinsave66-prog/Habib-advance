@@ -115,6 +115,18 @@ class PdfNativeTextEditEngine(private val context: Context) {
                     val font = activeFont
                         ?: throw IllegalArgumentException("The selected text has no supported active PDF font.")
                     require(activeFontSize > 0f) { "The selected text has an invalid font size." }
+                    // A subset-embedded PDF font may not contain glyphs that were never used
+                    // in the original document. Check before measuring width so PDFBox does
+                    // not throw an opaque encoding exception halfway through the edit.
+                    val replacementBytes = try {
+                        encodeText(font, newText)
+                    } catch (error: Exception) {
+                        throw IllegalArgumentException(
+                            "The embedded PDF font does not contain every character in the replacement text. " +
+                                "Use characters already present in the selected font, or choose a replacement font.",
+                            error
+                        )
+                    }
                     fun textAdvance(value: String): Float {
                         val glyphWidth = if (font is PDType3Font) {
                             type3CodesForText(font, value).sumOf { code -> font.getWidth(code).toDouble() }.toFloat()
@@ -149,7 +161,7 @@ class PdfNativeTextEditEngine(private val context: Context) {
                         replacement.add(COSString(encodeText(font, decoded.substring(prefixCursor, first))))
                     }
 
-                    if (newText.isNotEmpty()) replacement.add(COSString(encodeText(font, newText)))
+                    if (newText.isNotEmpty()) replacement.add(COSString(replacementBytes))
                     adjustments.filter { it.first > first && it.first <= end }
                         .forEach { replacement.add(it.second) }
                     if (kotlin.math.abs(advanceCorrection) > 0.01f) {
