@@ -326,6 +326,41 @@ class PdfCraftNativeTextEditEngineInstrumentedTest {
     }
 
     @Test
+    fun editsVietnameseLatinExtendedAdditionalTextWithEmbeddedType0Font() = runBlocking {
+        val source = File(context.cacheDir, "pdfcraft-vietnamese-source-${System.nanoTime()}.pdf")
+        val systemFont = File("/system/fonts/Roboto-Regular.ttf")
+        assertTrue("The Android test emulator must provide its Roboto font", systemFont.isFile)
+        PDDocument().use { document ->
+            val page = PDPage(PDRectangle(520f, 600f))
+            document.addPage(page)
+            val embeddedFont = systemFont.inputStream().use { PDType0Font.load(document, it) }
+            PDPageContentStream(document, page).use { stream ->
+                stream.beginText()
+                stream.newLineAtOffset(52f, 520f)
+                stream.setFont(embeddedFont, 15f)
+                stream.showText("Start Tiếng Việt End")
+                stream.endText()
+            }
+            document.save(source)
+        }
+
+        val sourceText = PDDocument.load(source).use { PDFTextStripper().getText(it) }
+        assertTrue("Fixture must contain Latin Extended Additional characters: [$sourceText]", sourceText.contains("Tiếng Việt"))
+        val output = PdfNativeTextEditEngine(context).replaceText(
+            sourceUri = Uri.fromFile(source),
+            pageIndex = 0,
+            oldText = "Tiếng Việt",
+            newText = "Tiếng Việt mới",
+            outputFileName = "pdfcraft-vietnamese-latin-extended-test.pdf"
+        )
+        PDDocument.load(output).use { edited ->
+            val extracted = PDFTextStripper().getText(edited)
+            assertTrue("Vietnamese replacement must remain searchable after reopening: [$extracted]", extracted.contains("Start Tiếng Việt mới End"))
+            assertFalse(extracted.contains("Start Tiếng Việt End"))
+        }
+    }
+
+    @Test
     fun preservesRegularFontStyleOnInsertedReplacementText() = runBlocking {
         val source = File(context.cacheDir, "pdfcraft-regular-style-source-${System.nanoTime()}.pdf")
         PDDocument().use { document ->
