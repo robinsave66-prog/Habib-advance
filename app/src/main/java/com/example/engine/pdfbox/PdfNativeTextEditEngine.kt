@@ -162,9 +162,17 @@ class PdfNativeTextEditEngine(private val context: Context) {
                     if (newText.isNotEmpty()) replacement.add(COSString(replacementBytes))
                     adjustments.filter { it.first > first && it.first <= end }
                         .forEach { replacement.add(it.second) }
-                    // Let the following text flow naturally after the replacement.
-                    // A forced TJ width correction can pull a suffix into the replacement
-                    // when the new phrase is longer (and can erase an original word gap).
+                    // Preserve the following text's original position unless the suffix
+                    // begins with a real word gap. In that case let it flow naturally so a
+                    // longer replacement cannot consume the original separating whitespace.
+                    val suffixHasLeadingGap = decoded.getOrNull(end)?.isWhitespace() == true
+                    if (!suffixHasLeadingGap) {
+                        val advanceCorrection = (textAdvance(newText) - textAdvance(oldText)) *
+                            1000f / activeFontSize
+                        if (kotlin.math.abs(advanceCorrection) > 0.01f) {
+                            replacement.add(COSFloat(advanceCorrection))
+                        }
+                    }
 
                     var suffixCursor = end
                     adjustments.filter { it.first > end }.forEach { (position, number) ->
