@@ -141,8 +141,6 @@ class PdfNativeTextEditEngine(private val context: Context) {
                     }
 
                     val end = first + oldText.length
-                    val advanceCorrection = (textAdvance(newText) - textAdvance(oldText)) *
-                        1000f / activeFontSize
                     val replacement = COSArray()
 
                     // Keep every original TJ adjustment in its original prefix/suffix
@@ -164,9 +162,9 @@ class PdfNativeTextEditEngine(private val context: Context) {
                     if (newText.isNotEmpty()) replacement.add(COSString(replacementBytes))
                     adjustments.filter { it.first > first && it.first <= end }
                         .forEach { replacement.add(it.second) }
-                    if (kotlin.math.abs(advanceCorrection) > 0.01f) {
-                        replacement.add(COSFloat(advanceCorrection))
-                    }
+                    // Let the following text flow naturally after the replacement.
+                    // A forced TJ width correction can pull a suffix into the replacement
+                    // when the new phrase is longer (and can erase an original word gap).
 
                     var suffixCursor = end
                     adjustments.filter { it.first > end }.forEach { (position, number) ->
