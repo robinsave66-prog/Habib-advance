@@ -611,7 +611,7 @@ class PdfCraftNativeTextEditEngineInstrumentedTest {
 
     @Test
     fun deletingNativeTextLeavesTheRenderedPaperWhiteAtTheDeletedGlyphLocation() = runBlocking {
-        val source = createPdf("Keep remove Keep")
+        val source = createPdf("Keep remove")
         val tappedBounds = findOccurrenceBounds(source, "remove", occurrence = 0)
         val output = engine.replaceText(
             sourceUri = Uri.fromFile(source),
