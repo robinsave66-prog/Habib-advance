@@ -9,6 +9,9 @@ import android.os.ParcelFileDescriptor
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.cos.COSArray
+import com.tom_roush.pdfbox.cos.COSDictionary
+import com.tom_roush.pdfbox.cos.COSName
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
@@ -24,6 +27,68 @@ import java.io.File
 
 @RunWith(AndroidJUnit4::class)
 class PdfSecureRedactionInstrumentedTest {
+    @Test
+    fun redactionRemovesAnnotationsFormsMetadataAndEmbeddedFiles() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        PDFBoxResourceLoader.init(context)
+        val source = File(context.cacheDir, "redaction-private-data-source.pdf")
+        var output: File? = null
+        PDDocument().use { document ->
+            val page = PDPage(PDRectangle(300f, 400f))
+            document.addPage(page)
+            PDPageContentStream(document, page).use { stream ->
+                stream.beginText()
+                stream.setFont(PDType1Font.HELVETICA, 18f)
+                stream.newLineAtOffset(80f, 205f)
+                stream.showText("PRIVATE CONTENT")
+                stream.endText()
+            }
+            val annotation = COSDictionary().apply {
+                setItem(COSName.SUBTYPE, COSName.getPDFName("Widget"))
+                setItem(COSName.RECT, com.tom_roush.pdfbox.cos.COSArray().apply {
+                    add(com.tom_roush.pdfbox.cos.COSFloat(10f))
+                    add(com.tom_roush.pdfbox.cos.COSFloat(10f))
+                    add(com.tom_roush.pdfbox.cos.COSFloat(40f))
+                    add(com.tom_roush.pdfbox.cos.COSFloat(30f))
+                })
+            }
+            page.cosObject.setItem(COSName.ANNOTS, COSArray().apply { add(annotation) })
+            document.documentCatalog.cosObject.setItem(COSName.ACRO_FORM, COSDictionary())
+            document.documentCatalog.cosObject.setItem(COSName.NAMES, COSDictionary().apply {
+                setItem(COSName.EMBEDDED_FILES, COSDictionary())
+            })
+            document.documentCatalog.cosObject.setItem(COSName.METADATA, COSDictionary())
+            document.documentInformation.title = "Private document title"
+            document.documentInformation.author = "Private author"
+            document.save(source)
+        }
+        try {
+            output = PdfSecureRedactionEngine(context).redact(
+                Uri.fromFile(source),
+                mapOf(0 to listOf(RectF(75f, 175f, 220f, 215f))),
+                "instrumented-private-data-redacted"
+            )
+            PDDocument.load(requireNotNull(output)).use { redacted ->
+                val catalog = redacted.documentCatalog.cosObject
+                assertTrue("All page annotations, including widgets, must be removed",
+                    redacted.pages.all { !it.cosObject.containsKey(COSName.ANNOTS) })
+                assertTrue("AcroForm must be removed", !catalog.containsKey(COSName.ACRO_FORM))
+                assertTrue("Name trees and embedded files must be removed", !catalog.containsKey(COSName.NAMES))
+                assertTrue("XMP metadata must be removed", !catalog.containsKey(COSName.METADATA))
+                assertTrue("Document information must be cleared",
+                    redacted.documentInformation.cosObject.keySet().isEmpty())
+            }
+            PDDocument.load(source).use { original ->
+                assertTrue("Sanitizing output must not mutate the source PDF",
+                    original.documentInformation.title == "Private document title")
+                assertTrue(original.documentCatalog.cosObject.containsKey(COSName.ACRO_FORM))
+            }
+        } finally {
+            source.delete()
+            output?.delete()
+        }
+    }
+
     @Test
     fun redactionCreatesImageOnlyPdfAndLeavesSourceUntouched() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
