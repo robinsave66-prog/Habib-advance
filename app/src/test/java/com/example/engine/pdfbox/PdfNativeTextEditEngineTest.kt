@@ -180,7 +180,7 @@ class PdfNativeTextEditEngineTest {
         PDDocument.load(output).use { edited ->
             val text = PDFTextStripper().getText(edited)
             assertTrue(text.contains("Start WWWEnd"))
-            assertFalse(text.contains("Start ABC End"))
+            assertFalse(text.contains("Start ABCEnd"))
         }
         val editedEndX = findGlyphX(output, "E")
         assertTrue(
