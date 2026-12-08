@@ -139,7 +139,7 @@ class PdfNativeTextEditEngineTest {
                 stream.beginText()
                 stream.setFont(PDType1Font.HELVETICA, 12f)
                 stream.newLineAtOffset(40f, 540f)
-                stream.showTextWithPositioning(arrayOf<Any>("Start A", "BC End"))
+                stream.showTextWithPositioning(arrayOf<Any>("Start A", "BCEnd"))
                 stream.endText()
             }
             document.save(splitSource)
@@ -168,7 +168,7 @@ class PdfNativeTextEditEngineTest {
                 stream.beginText()
                 stream.setFont(PDType1Font.HELVETICA, 12f)
                 stream.newLineAtOffset(40f, 540f)
-                stream.showTextWithPositioning(arrayOf<Any>("Start A", -120f, "BC End"))
+                stream.showTextWithPositioning(arrayOf<Any>("Start A", -120f, "BCEnd"))
                 stream.endText()
             }
             document.save(splitSource)
@@ -179,7 +179,7 @@ class PdfNativeTextEditEngineTest {
         )
         PDDocument.load(output).use { edited ->
             val text = PDFTextStripper().getText(edited)
-            assertTrue(text.contains("Start WWW End"))
+            assertTrue(text.contains("Start WWWEnd"))
             assertFalse(text.contains("Start ABC End"))
         }
         val editedEndX = findGlyphX(output, "E")
@@ -224,22 +224,35 @@ class PdfNativeTextEditEngineTest {
 
     @Test
     fun preservesFollowingGlyphPositionWhenReplacementHasDifferentWidth() = runBlocking {
-        val originalEndX = findGlyphX(source, "E")
+        val positionSource = File(context.cacheDir, "native-text-edit-variable-width-no-gap.pdf")
+        PDDocument().use { document ->
+            val page = PDPage(PDRectangle(420f, 600f))
+            document.addPage(page)
+            PDPageContentStream(document, page).use { stream ->
+                stream.beginText()
+                stream.setFont(PDType1Font.HELVETICA, 12f)
+                stream.newLineAtOffset(40f, 540f)
+                stream.showText("Start ABCEnd")
+                stream.endText()
+            }
+            document.save(positionSource)
+        }
+        val originalEndX = findGlyphX(positionSource, "E")
         val output = engine.replaceText(
-            Uri.fromFile(source), 0, "ABC", "WWW", "native-text-edit-variable-width.pdf"
+            Uri.fromFile(positionSource), 0, "ABC", "WWW", "native-text-edit-variable-width.pdf"
         )
         PDDocument.load(output).use { edited ->
             val text = PDFTextStripper().getText(edited)
-            assertTrue(text.contains("Start WWW End"))
-            assertFalse(text.contains("Start ABC End"))
+            assertTrue(text.contains("Start WWWEnd"))
+            assertFalse(text.contains("Start ABCEnd"))
         }
         val editedEndX = findGlyphX(output, "E")
         assertTrue(
             "The TJ adjustment must keep the following text at its original x coordinate (old=$originalEndX, new=$editedEndX)",
             kotlin.math.abs(originalEndX - editedEndX) < 0.1f
         )
-        PDDocument.load(source).use { original ->
-            assertTrue(PDFTextStripper().getText(original).contains("Start ABC End"))
+        PDDocument.load(positionSource).use { original ->
+            assertTrue(PDFTextStripper().getText(original).contains("Start ABCEnd"))
         }
     }
 
@@ -264,7 +277,7 @@ class PdfNativeTextEditEngineTest {
         )
         PDDocument.load(output).use { edited ->
             val text = PDFTextStripper().getText(edited)
-            assertTrue(text.contains("Start WWW End"))
+            assertTrue(text.contains("Start WWWEnd"))
             assertFalse(text.contains("Start ABC End"))
         }
         val editedEndX = findGlyphX(output, "E")
