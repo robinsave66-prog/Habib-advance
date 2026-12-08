@@ -22,5 +22,8 @@ adb logcat -c
 echo "Running embedded Type0 font ToUnicode Unicode-Latin regression test..."
 gradle --no-configuration-cache connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.example.engine.pdfbox.PdfCraftNativeTextEditEngineInstrumentedTest#editsUnicodeLatinTextThroughEmbeddedType0ToUnicodeMap
 
+echo "Running custom Type 3 Encoding/Differences + ToUnicode regression test..."
+gradle --no-configuration-cache connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.example.engine.pdfbox.PdfCraftNativeTextEditEngineInstrumentedTest#deletesAppGeneratedType3TextUsingItsToUnicodeMapping
+
 echo "=== PdfCraft style diagnostics ==="
 adb logcat -d -v threadtime -s PdfCraftStyleRange:I
