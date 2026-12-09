@@ -9,3 +9,17 @@ index 0000000..0000000 100644
 +                            "italic": l.italic,
                              "size": (l.size * 100.0).round() / 100.0,
                          })
+
+diff --git a/crates/edit/src/text_regions/styled.rs b/crates/edit/src/text_regions/styled.rs
+index 0000000..0000000 100644
+--- a/crates/edit/src/text_regions/styled.rs
++++ b/crates/edit/src/text_regions/styled.rs
+@@ -51,7 +51,9 @@ impl FontResolver<'_> {
+         }
+         if let Some((name, _)) = self.metrics.iter().find(|(_, metrics)| {
+             pdfcraft_fonts::embedding::face_key(&metrics.base_font) == pdfcraft_fonts::embedding::face_key(&source.base_font)
++                && metrics.bold == source.bold
++                && metrics.italic == source.italic
+                 && source_encodes(metrics, text)
+         }) {
+             return Ok(Some(name.clone()));
