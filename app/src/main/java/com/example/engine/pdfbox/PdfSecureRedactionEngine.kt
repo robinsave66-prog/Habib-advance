@@ -9,9 +9,11 @@ import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.cos.COSName
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.PDResources
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
 import kotlinx.coroutines.Dispatchers
@@ -22,8 +24,8 @@ import java.io.FileOutputStream
 import kotlin.math.roundToInt
 
 /**
- * Creates a new image-only PDF. Source page content streams, selectable text, annotations,
- * forms, document metadata and embedded files are not copied into the output document.
+ * Rasterizes pages with selected redactions and preserves untouched page content. All page
+ * annotations, interactive forms, document metadata and embedded-file name trees are stripped.
  */
 class PdfSecureRedactionEngine(private val context: Context) {
 
@@ -54,6 +56,7 @@ class PdfSecureRedactionEngine(private val context: Context) {
             }
 
             PDDocument.load(source).use { outputDocument ->
+                stripInteractiveAndPrivateDocumentData(outputDocument)
                 for (pageIndex in redactionsByPage.keys.sorted()) {
                     val page = renderer.openPage(pageIndex)
                     var bitmap: Bitmap? = null
@@ -102,6 +105,44 @@ class PdfSecureRedactionEngine(private val context: Context) {
             try { descriptor?.close() } catch (_: Exception) {}
             source.delete()
         }
+    }
+
+    /** Removes interactive objects and document-level private data before saving flattened pages. */
+    internal fun stripInteractiveAndPrivateDocumentData(document: PDDocument) {
+        // Widget annotations are stored in page /Annots; remove all annotations,
+        // not only those on pages whose visible content is rasterized.
+        for (page in document.pages) {
+            page.cosObject.removeItem(COSName.ANNOTS)
+            page.cosObject.removeItem(COSName.AA)
+            page.cosObject.removeItem(COSName.getPDFName("AF"))
+            // Page-level metadata and private application data may contain alternate
+            // text or copies of content not represented by the visible page stream.
+            page.cosObject.removeItem(COSName.METADATA)
+            page.cosObject.removeItem(COSName.getPDFName("PieceInfo"))
+            page.cosObject.removeItem(COSName.getPDFName("StructParents"))
+        }
+        val catalog = document.documentCatalog.cosObject
+        // /AcroForm contains the interactive form field tree. /Names may contain
+        // EmbeddedFiles and other document-level name trees. /Metadata is XMP.
+        catalog.removeItem(COSName.ACRO_FORM)
+        catalog.removeItem(COSName.NAMES)
+        catalog.removeItem(COSName.METADATA)
+        catalog.removeItem(COSName.AA)
+        catalog.removeItem(COSName.OPEN_ACTION)
+        catalog.removeItem(COSName.getPDFName("AF"))
+        // Structure trees can retain /ActualText and alternate descriptions for
+        // content removed from the visible page. Bookmarks and article threads can
+        // also retain sensitive text or references to the original content.
+        catalog.removeItem(COSName.getPDFName("StructTreeRoot"))
+        catalog.removeItem(COSName.getPDFName("MarkInfo"))
+        catalog.removeItem(COSName.getPDFName("Outlines"))
+        catalog.removeItem(COSName.getPDFName("Threads"))
+        catalog.removeItem(COSName.getPDFName("Perms"))
+        catalog.removeItem(COSName.getPDFName("DSS"))
+        catalog.removeItem(COSName.getPDFName("Collection"))
+        // Remove the complete Info dictionary so title, author, subject, keywords,
+        // creator, producer, and custom document properties are not retained.
+        document.documentInformation.cosObject.clear()
     }
 
     internal fun applyRedactionRectangles(
@@ -285,6 +326,11 @@ class PdfSecureRedactionEngine(private val context: Context) {
         heightPoints: Float
     ) {
         require(widthPoints > 0f && heightPoints > 0f) { "Page dimensions must be positive." }
+        // The old page resource dictionary can still hold the original embedded fonts,
+        // images, and color spaces after its content stream is overwritten. Drop it before
+        // adding the single new raster image so redacted source objects are not retained.
+        page.resources = PDResources()
+        page.cosObject.removeItem(COSName.getPDFName("Thumb"))
         ByteArrayOutputStream().use { imageBytes ->
             check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, imageBytes)) {
                 "Unable to encode the redacted page image."
