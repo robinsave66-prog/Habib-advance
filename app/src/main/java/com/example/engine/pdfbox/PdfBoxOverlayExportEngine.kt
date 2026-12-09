@@ -155,10 +155,14 @@ class PdfBoxOverlayExportEngine(private val context: Context) {
     }
 
     private fun drawText(document: PDDocument, stream: PDPageContentStream, element: TextElement) {
-        // Android's text shaper supports Bengali conjuncts and vowel marks. PDFBox's
-        // built-in Type 1 fonts do not; render Bengali overlays to a transparent image.
-        if (element.text.any { it.code in 0x0980..0x09FF }) {
-            drawBengaliTextImage(document, stream, element)
+        // Android shapes Bengali and Arabic scripts (including RTL text); PDFBox's
+        // built-in Helvetica Type 1 font cannot encode them. Render these overlays with
+        // Android's text layout engine rather than failing the whole PDF export.
+        if (element.text.any { it.code in 0x0980..0x09FF || it.code in 0x0600..0x06FF ||
+                it.code in 0x0750..0x077F || it.code in 0x08A0..0x08FF ||
+                it.code in 0xFB50..0xFDFF || it.code in 0xFE70..0xFEFF ||
+                it.code in 0x1EE00..0x1EEFF }) {
+            drawComplexScriptTextImage(document, stream, element)
             return
         }
         if (element.backgroundColor != null) {
@@ -211,7 +215,7 @@ class PdfBoxOverlayExportEngine(private val context: Context) {
 
 
 
-    private fun drawBengaliTextImage(
+    private fun drawComplexScriptTextImage(
         document: PDDocument,
         stream: PDPageContentStream,
         element: TextElement
@@ -240,10 +244,17 @@ class PdfBoxOverlayExportEngine(private val context: Context) {
                 element.isItalic -> Typeface.ITALIC
                 else -> Typeface.NORMAL
             }
+            val hasBengali = element.text.any { it.code in 0x0980..0x09FF }
+            val baseTypeface = if (hasBengali) {
+                bengaliTypeface
+            } else {
+                // Android's sans-serif fallback includes Arabic glyphs and shaping.
+                Typeface.create("sans-serif", Typeface.NORMAL)
+            }
             val paint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
                 color = element.textColor.toInt()
                 textSize = element.fontSizePt.coerceAtLeast(1f)
-                typeface = Typeface.create(bengaliTypeface, typefaceStyle)
+                typeface = Typeface.create(baseTypeface, typefaceStyle)
                 isUnderlineText = element.isUnderline
             }
             val alignment = when (element.textAlign.uppercase()) {
@@ -256,7 +267,15 @@ class PdfBoxOverlayExportEngine(private val context: Context) {
                 .setAlignment(alignment)
                 .setIncludePad(false)
                 .setBreakStrategy(Layout.BREAK_STRATEGY_HIGH_QUALITY)
-                .setTextDirection(android.text.TextDirectionHeuristics.FIRSTSTRONG_LTR)
+                .setTextDirection(
+                    if (element.text.any { it.code in 0x0600..0x06FF || it.code in 0x0750..0x077F ||
+                            it.code in 0x08A0..0x08FF || it.code in 0xFB50..0xFDFF ||
+                            it.code in 0xFE70..0xFEFF || it.code in 0x1EE00..0x1EEFF }) {
+                        android.text.TextDirectionHeuristics.FIRSTSTRONG_RTL
+                    } else {
+                        android.text.TextDirectionHeuristics.FIRSTSTRONG_LTR
+                    }
+                )
                 .build()
             canvas.save()
             canvas.clipRect(0f, 0f, element.width, element.height)
