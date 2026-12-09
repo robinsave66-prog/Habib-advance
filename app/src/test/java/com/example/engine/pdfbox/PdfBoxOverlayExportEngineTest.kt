@@ -159,6 +159,39 @@ class PdfBoxOverlayExportEngineTest {
     }
 
     @Test
+    fun exportsArabicOverlayWithRtlShapingInsteadOfFailingHelveticaEncoding() = runBlocking {
+        val overlay = TextElement(
+            pageIndex = 0,
+            x = 36f,
+            y = 90f,
+            width = 260f,
+            height = 48f,
+            text = "فاتورة رقم 123",
+            fontSizePt = 18f,
+            isBold = true,
+            textColor = 0xFF123456
+        )
+        val output = engine.export(
+            Uri.fromFile(source),
+            mapOf(0 to listOf(overlay)),
+            "arabic-overlay-test.pdf"
+        )
+        PDDocument.load(output).use { result ->
+            assertTrue(PDFTextStripper().getText(result).contains("Original searchable text"))
+            val resources = result.getPage(0).resources
+            val imageNames = resources.xObjectNames.filter { name ->
+                resources.getXObject(name) is PDImageXObject
+            }
+            assertTrue("Arabic overlay must be rendered as an embedded image with Android RTL shaping", imageNames.isNotEmpty())
+            val embeddedImage = resources.getXObject(imageNames.first()) as PDImageXObject
+            assertEquals((overlay.width * 3f).toInt(), embeddedImage.width)
+            assertEquals((overlay.height * 3f).toInt(), embeddedImage.height)
+        }
+        assertTrue(source.exists())
+        assertTrue(output.length() > 0L)
+    }
+
+    @Test
     fun exportsBengaliOverlayAsShapedImageAndKeepsOriginalPdfText() = runBlocking {
         val overlay = TextElement(
             pageIndex = 0,
