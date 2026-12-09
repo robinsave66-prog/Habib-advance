@@ -61,6 +61,7 @@ class PdfSecureRedactionInstrumentedTest {
             page.cosObject.setItem(COSName.getPDFName("AF"), COSArray())
             page.cosObject.setItem(COSName.METADATA, COSDictionary())
             page.cosObject.setItem(COSName.getPDFName("PieceInfo"), COSDictionary())
+            page.cosObject.setItem(COSName.getPDFName("Thumb"), COSDictionary())
             page.cosObject.setItem(COSName.getPDFName("StructParents"), com.tom_roush.pdfbox.cos.COSInteger.get(0))
             val catalog = document.documentCatalog.cosObject
             catalog.setItem(COSName.getPDFName("StructTreeRoot"), COSDictionary().apply {
@@ -102,6 +103,9 @@ class PdfSecureRedactionInstrumentedTest {
                 assertTrue("Permission and document security stores must be removed",
                     !catalog.containsKey(COSName.getPDFName("Perms")) && !catalog.containsKey(COSName.getPDFName("DSS")))
                 assertTrue("Collection data must be removed", !catalog.containsKey(COSName.getPDFName("Collection")))
+                assertTrue("Old page thumbnails must be removed", redacted.pages.all { !it.cosObject.containsKey(COSName.getPDFName("Thumb")) })
+                assertTrue("Old embedded fonts must not remain in the redacted page resources",
+                    redacted.getPage(0).resources.fontNames.iterator().hasNext().not())
                 assertTrue("Page actions, metadata, and associated files must be removed",
                     redacted.pages.all {
                         !it.cosObject.containsKey(COSName.AA) &&
