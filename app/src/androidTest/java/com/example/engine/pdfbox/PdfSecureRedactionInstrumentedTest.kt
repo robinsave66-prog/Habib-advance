@@ -23,6 +23,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.ByteArrayOutputStream
 import java.io.File
 
 @RunWith(AndroidJUnit4::class)
@@ -36,7 +37,16 @@ class PdfSecureRedactionInstrumentedTest {
         PDDocument().use { document ->
             val page = PDPage(PDRectangle(300f, 400f))
             document.addPage(page)
+            val originalImageBitmap = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888).apply {
+                eraseColor(Color.RED)
+            }
+            val originalImage = ByteArrayOutputStream().use { bytes ->
+                check(originalImageBitmap.compress(Bitmap.CompressFormat.PNG, 100, bytes))
+                PDImageXObject.createFromByteArray(document, bytes.toByteArray(), "original-private-image")
+            }
+            originalImageBitmap.recycle()
             PDPageContentStream(document, page).use { stream ->
+                stream.drawImage(originalImage, 10f, 10f, 2f, 2f)
                 stream.beginText()
                 stream.setFont(PDType1Font.HELVETICA, 18f)
                 stream.newLineAtOffset(80f, 205f)
@@ -106,6 +116,11 @@ class PdfSecureRedactionInstrumentedTest {
                 assertTrue("Old page thumbnails must be removed", redacted.pages.all { !it.cosObject.containsKey(COSName.getPDFName("Thumb")) })
                 assertTrue("Old embedded fonts must not remain in the redacted page resources",
                     redacted.getPage(0).resources.fontNames.iterator().hasNext().not())
+                val remainingXObjects = redacted.getPage(0).resources.xObjectNames
+                    .map { name -> redacted.getPage(0).resources.getXObject(name) }
+                assertTrue("Only the new full-page raster image may remain; original 2x2 image objects must be removed",
+                    remainingXObjects.size == 1 &&
+                        remainingXObjects.all { it is PDImageXObject && it.width > 1000 && it.height > 1000 })
                 assertTrue("Page actions, metadata, and associated files must be removed",
                     redacted.pages.all {
                         !it.cosObject.containsKey(COSName.AA) &&
