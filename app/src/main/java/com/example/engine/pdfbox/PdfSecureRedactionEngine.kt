@@ -53,8 +53,8 @@ class PdfSecureRedactionEngine(private val context: Context) {
                 "A selected redaction area refers to a page that does not exist."
             }
 
-            PDDocument().use { outputDocument ->
-                for (pageIndex in 0 until renderer.pageCount) {
+            PDDocument.load(source).use { outputDocument ->
+                for (pageIndex in redactionsByPage.keys.sorted()) {
                     val page = renderer.openPage(pageIndex)
                     var bitmap: Bitmap? = null
                     try {
@@ -78,7 +78,13 @@ class PdfSecureRedactionEngine(private val context: Context) {
                                 applyRedactionRectangles(bitmap, boxes, page.width.toFloat(), page.height.toFloat(), fillColor = fillColor)
                             }
                         }
-                        appendRasterizedPage(outputDocument, bitmap, page.width.toFloat(), page.height.toFloat())
+                        replacePageWithRasterizedImage(
+                            document = outputDocument,
+                            page = outputDocument.getPage(pageIndex),
+                            bitmap = bitmap,
+                            widthPoints = page.width.toFloat(),
+                            heightPoints = page.height.toFloat()
+                        )
                     } finally {
                         bitmap?.recycle()
                         page.close()
@@ -131,9 +137,11 @@ class PdfSecureRedactionEngine(private val context: Context) {
     }
 
     /**
-     * Estimates a smooth local page background from narrow strips just outside the
-     * selected text rectangle. This is useful for plain paper and gentle gradients;
-     * it is not texture-aware inpainting and must not be presented as such.
+     * Reconstructs a local background from narrow strips outside the selected text.
+     * Directional interpolation preserves simple horizontal/vertical page structure
+     * (such as rules and table lines) better than blending both axes together. It is
+     * still not general-purpose texture-aware inpainting; complex photographs,
+     * patterned paper and intersecting graphics require a dedicated inpainting engine.
      */
     internal fun reconstructBackgroundAroundText(
         bitmap: Bitmap,
@@ -170,14 +178,38 @@ class PdfSecureRedactionEngine(private val context: Context) {
             val leftColors = IntArray(height) { y -> averageHorizontal(bitmap, leftX, left.coerceAtMost(bitmap.width), top + y) }
             val rightColors = IntArray(height) { y -> averageHorizontal(bitmap, right.coerceAtLeast(0), (rightX + 1).coerceAtMost(bitmap.width), top + y) }
 
+            // Interpolate along the axis whose opposing borders best agree. When the
+            // border differences tie, prefer the axis carrying more visible structure;
+            // this keeps horizontal/vertical rules continuous instead of averaging them
+            // into a soft grey blur.
+            val horizontalMismatch = averageColorDifference(leftColors, rightColors)
+            val verticalMismatch = averageColorDifference(topColors, bottomColors)
+            val horizontalStructure = averageColorVariation(leftColors) + averageColorVariation(rightColors)
+            val verticalStructure = averageColorVariation(topColors) + averageColorVariation(bottomColors)
+            // Strong variation along both axes is a sign of a textured/photo background.
+            // Directional interpolation would average that texture into a visible blur,
+            // so fail safely instead of damaging the page with a guessed fill.
+            if (horizontalStructure >= COMPLEX_BACKGROUND_VARIATION &&
+                verticalStructure >= COMPLEX_BACKGROUND_VARIATION) {
+                throw IllegalArgumentException(
+                    "This scanned text is on a detailed or patterned background. " +
+                        "Deletion was cancelled to avoid leaving a blurred patch."
+                )
+            }
+            val useHorizontal = horizontalMismatch < verticalMismatch ||
+                (kotlin.math.abs(horizontalMismatch - verticalMismatch) < 2f &&
+                    horizontalStructure >= verticalStructure)
+
             for (y in 0 until height) {
                 val ty = if (height <= 1) 0f else y.toFloat() / (height - 1)
                 val row = IntArray(width)
                 for (x in 0 until width) {
                     val tx = if (width <= 1) 0f else x.toFloat() / (width - 1)
-                    val vertical = blend(topColors[x], bottomColors[x], ty)
-                    val horizontal = blend(leftColors[y], rightColors[y], tx)
-                    row[x] = blend(vertical, horizontal, 0.5f)
+                    row[x] = if (useHorizontal) {
+                        blend(leftColors[y], rightColors[y], tx)
+                    } else {
+                        blend(topColors[x], bottomColors[x], ty)
+                    }
                 }
                 bitmap.setPixels(row, 0, width, left, top + y, width, 1)
             }
@@ -208,6 +240,29 @@ class PdfSecureRedactionEngine(private val context: Context) {
         return Color.argb((a / n).toInt(), (r / n).toInt(), (g / n).toInt(), (b / n).toInt())
     }
 
+    private fun averageColorDifference(first: IntArray, second: IntArray): Float {
+        if (first.isEmpty() || second.isEmpty()) return Float.MAX_VALUE
+        val count = minOf(first.size, second.size)
+        return (0 until count).sumOf { index ->
+            val a = first[index]
+            val b = second[index]
+            (kotlin.math.abs(Color.red(a) - Color.red(b)) +
+                kotlin.math.abs(Color.green(a) - Color.green(b)) +
+                kotlin.math.abs(Color.blue(a) - Color.blue(b))).toDouble()
+        }.toFloat() / count
+    }
+
+    private fun averageColorVariation(colors: IntArray): Float {
+        if (colors.size < 2) return 0f
+        return (1 until colors.size).sumOf { index ->
+            val current = colors[index]
+            val previous = colors[index - 1]
+            (kotlin.math.abs(Color.red(current) - Color.red(previous)) +
+                kotlin.math.abs(Color.green(current) - Color.green(previous)) +
+                kotlin.math.abs(Color.blue(current) - Color.blue(previous))).toDouble() / 3.0
+        }.toFloat() / (colors.size - 1)
+    }
+
     private fun blend(first: Int, second: Int, fraction: Float): Int {
         val t = fraction.coerceIn(0f, 1f)
         return Color.argb(
@@ -216,6 +271,35 @@ class PdfSecureRedactionEngine(private val context: Context) {
             (Color.green(first) + (Color.green(second) - Color.green(first)) * t).roundToInt(),
             (Color.blue(first) + (Color.blue(second) - Color.blue(first)) * t).roundToInt()
         )
+    }
+
+    /**
+     * Replaces only the selected page's content stream. Keeping the source PDDocument means
+     * every unselected page retains its searchable text, vector artwork and original resolution.
+     */
+    internal fun replacePageWithRasterizedImage(
+        document: PDDocument,
+        page: PDPage,
+        bitmap: Bitmap,
+        widthPoints: Float,
+        heightPoints: Float
+    ) {
+        require(widthPoints > 0f && heightPoints > 0f) { "Page dimensions must be positive." }
+        ByteArrayOutputStream().use { imageBytes ->
+            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, imageBytes)) {
+                "Unable to encode the redacted page image."
+            }
+            val image = PDImageXObject.createFromByteArray(document, imageBytes.toByteArray(), "redacted-page")
+            PDPageContentStream(
+                document,
+                page,
+                PDPageContentStream.AppendMode.OVERWRITE,
+                true,
+                true
+            ).use { stream ->
+                stream.drawImage(image, 0f, 0f, widthPoints, heightPoints)
+            }
+        }
     }
 
     internal fun appendRasterizedPage(
@@ -255,6 +339,7 @@ class PdfSecureRedactionEngine(private val context: Context) {
         const val POINTS_PER_INCH = 72f
         const val TARGET_DPI = 300f
         const val MAX_BITMAP_PIXELS = 18_000_000L
+        const val COMPLEX_BACKGROUND_VARIATION = 18f
         const val REDACTION_EXPANSION_POINTS = 1.5f
     }
 }

@@ -95,32 +95,99 @@ class PdfSecureRedactionEngineTest {
         }
     }
 
+
     @Test
-    fun rasterizedReplacementPageContainsImageButNoSearchableOriginalText() {
-        val output = File(context.cacheDir, "secure-redaction-flattened-test.pdf")
+    fun backgroundReconstructionPreservesHorizontalRuleAcrossDeletedArea() {
+        val bitmap = Bitmap.createBitmap(120, 120, Bitmap.Config.ARGB_8888)
+        try {
+            bitmap.eraseColor(Color.WHITE)
+            for (x in 0 until bitmap.width) bitmap.setPixel(x, 60, Color.BLACK)
+            engine.reconstructBackgroundAroundText(
+                bitmap, listOf(RectF(40f, 50f, 80f, 70f)), 120f, 120f, expansionPoints = 0f
+            )
+            assertEquals("Horizontal rule should continue through the reconstructed area", Color.BLACK, bitmap.getPixel(60, 60))
+            assertEquals(Color.WHITE, bitmap.getPixel(60, 55))
+            assertEquals(Color.BLACK, bitmap.getPixel(20, 60))
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    @Test
+    fun backgroundReconstructionPreservesVerticalRuleAcrossDeletedArea() {
+        val bitmap = Bitmap.createBitmap(120, 120, Bitmap.Config.ARGB_8888)
+        try {
+            bitmap.eraseColor(Color.WHITE)
+            for (y in 0 until bitmap.height) bitmap.setPixel(60, y, Color.BLACK)
+            engine.reconstructBackgroundAroundText(
+                bitmap, listOf(RectF(50f, 40f, 70f, 80f)), 120f, 120f, expansionPoints = 0f
+            )
+            assertEquals("Vertical rule should continue through the reconstructed area", Color.BLACK, bitmap.getPixel(60, 60))
+            assertEquals(Color.WHITE, bitmap.getPixel(55, 60))
+            assertEquals(Color.BLACK, bitmap.getPixel(60, 20))
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    @Test
+    fun complexPatternedBackgroundIsRejectedWithoutChangingPixels() {
+        val bitmap = Bitmap.createBitmap(120, 120, Bitmap.Config.ARGB_8888)
+        try {
+            for (y in 0 until bitmap.height) {
+                val row = IntArray(bitmap.width) { x ->
+                    if ((x + y) % 2 == 0) Color.BLACK else Color.WHITE
+                }
+                bitmap.setPixels(row, 0, row.size, 0, y, row.size, 1)
+            }
+            val before = bitmap.getPixel(60, 60)
+            val error = runCatching {
+                engine.reconstructBackgroundAroundText(
+                    bitmap, listOf(RectF(40f, 40f, 80f, 80f)), 120f, 120f, expansionPoints = 0f
+                )
+            }.exceptionOrNull()
+            assertTrue("Detailed texture must be rejected instead of blurred", error is IllegalArgumentException)
+            assertEquals("A rejected reconstruction must not alter the selected pixels", before, bitmap.getPixel(60, 60))
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    @Test
+    fun replacingOneRasterizedPagePreservesUntouchedNativePageText() {
+        val output = File(context.cacheDir, "secure-redaction-preserve-pages-test.pdf")
         val bitmap = Bitmap.createBitmap(120, 160, Bitmap.Config.ARGB_8888)
         try {
             bitmap.eraseColor(Color.WHITE)
-            PDDocument().use { source ->
-                val sourcePage = PDPage(PDRectangle(120f, 160f))
-                source.addPage(sourcePage)
-                PDPageContentStream(source, sourcePage).use { stream ->
+            PDDocument().use { document ->
+                val editedPage = PDPage(PDRectangle(120f, 160f))
+                document.addPage(editedPage)
+                PDPageContentStream(document, editedPage).use { stream ->
                     stream.beginText()
                     stream.setFont(PDType1Font.HELVETICA, 12f)
                     stream.newLineAtOffset(10f, 80f)
-                    stream.showText("CONFIDENTIAL ORIGINAL TEXT")
+                    stream.showText("REMOVE THIS TEXT")
                     stream.endText()
                 }
-                PDDocument().use { flattened ->
-                    engine.appendRasterizedPage(flattened, bitmap, 120f, 160f)
-                    flattened.save(output)
+                val untouchedPage = PDPage(PDRectangle(120f, 160f))
+                document.addPage(untouchedPage)
+                PDPageContentStream(document, untouchedPage).use { stream ->
+                    stream.beginText()
+                    stream.setFont(PDType1Font.HELVETICA, 12f)
+                    stream.newLineAtOffset(10f, 80f)
+                    stream.showText("KEEP THIS TEXT")
+                    stream.endText()
                 }
+                engine.replacePageWithRasterizedImage(document, editedPage, bitmap, 120f, 160f)
+                document.save(output)
             }
-            PDDocument.load(output).use { flattened ->
-                assertEquals(1, flattened.numberOfPages)
-                assertTrue("Original text must not remain searchable", PDFTextStripper().getText(flattened).isBlank())
-                val resources = flattened.getPage(0).resources
-                assertTrue("Replacement page must contain a raster image",
+            PDDocument.load(output).use { result ->
+                assertEquals(2, result.numberOfPages)
+                val text = PDFTextStripper().getText(result)
+                assertTrue("Edited page text must be removed", !text.contains("REMOVE THIS TEXT"))
+                assertTrue("Untouched page text must remain searchable", text.contains("KEEP THIS TEXT"))
+                val resources = result.getPage(0).resources
+                assertTrue("Edited page must contain a raster image",
                     resources.xObjectNames.any { resources.getXObject(it) is com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject })
             }
         } finally {

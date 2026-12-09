@@ -23,6 +23,7 @@ import java.io.File
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class PdfTextExtractionEngineTest {
+    // Regression coverage for preserving the source PDF's actual font size.
     private val context: Context get() = ApplicationProvider.getApplicationContext()
     private lateinit var source: File
 
@@ -69,6 +70,40 @@ class PdfTextExtractionEngineTest {
 
 
     @Test
+    fun extractsActualSmallFontSizeInsteadOfApplyingFourteenPointMinimum() {
+        val smallFontPdf = File(context.cacheDir, "small-font-extraction-test.pdf")
+        PDDocument().use { document ->
+            val page = PDPage(PDRectangle(420f, 600f))
+            document.addPage(page)
+            PDPageContentStream(document, page).use { stream ->
+                stream.beginText()
+                stream.setFont(PDType1Font.HELVETICA, 8f)
+                stream.newLineAtOffset(40f, 540f)
+                stream.showText("Small text")
+                stream.endText()
+            }
+            document.save(smallFontPdf)
+        }
+
+        runBlocking {
+            val words = PdfTextExtractionEngine.extractWordsFromPage(
+                context = context,
+                pageBitmap = null,
+                pageIndex = 0,
+                pageWidthPt = 420,
+                pageHeightPt = 600,
+                sourceUri = Uri.fromFile(smallFontPdf)
+            )
+            assertTrue("Small native PDF text should be extracted", words.isNotEmpty())
+            assertTrue(
+                "The extracted font size must reflect the original 8pt glyphs, not a 14pt default",
+                words.all { it.fontSizePt in 7f..9f }
+            )
+        }
+        smallFontPdf.delete()
+    }
+
+    @Test
     fun mixedPageKeepsNativeWordsAndAddsNonDuplicateOcrWords() {
         val native = DetectedPdfWord(
             text = "Native", bounds = android.graphics.RectF(10f, 10f, 45f, 28f),
@@ -99,8 +134,29 @@ class PdfTextExtractionEngineTest {
         )
 
         assertEquals(word, PdfTextExtractionEngine.findWordAt(55f, 49f, listOf(word)))
-        assertEquals(word, PdfTextExtractionEngine.findWordAt(88f, 49f, listOf(word)))
+        assertEquals(word, PdfTextExtractionEngine.findWordAt(86f, 49f, listOf(word)))
+        assertEquals(null, PdfTextExtractionEngine.findWordAt(88f, 49f, listOf(word)))
         assertEquals(null, PdfTextExtractionEngine.findWordAt(110f, 90f, listOf(word)))
+    }
+
+    @Test
+    fun nearbyTapSelectsClosestGlyphAndDoesNotJumpToAdjacentWord() {
+        val first = DetectedPdfWord(
+            text = "Name",
+            bounds = android.graphics.RectF(20f, 20f, 48f, 34f),
+            pageIndex = 0,
+            fontSizePt = 8f
+        )
+        val second = DetectedPdfWord(
+            text = "Habib",
+            bounds = android.graphics.RectF(53f, 20f, 86f, 34f),
+            pageIndex = 0,
+            fontSizePt = 8f
+        )
+
+        assertEquals(first, PdfTextExtractionEngine.findWordAt(50f, 27f, listOf(first, second)))
+        assertEquals(second, PdfTextExtractionEngine.findWordAt(55f, 27f, listOf(first, second)))
+        assertEquals(null, PdfTextExtractionEngine.findWordAt(50f, 42f, listOf(first, second)))
     }
 
     @Test
@@ -123,6 +179,75 @@ class PdfTextExtractionEngineTest {
         assertEquals(
             listOf("Edit", "this", "sentence"),
             PdfTextExtractionEngine.getWordsInRange(last, first, words).map { it.text }
+        )
+    }
+
+    @Test
+    fun rangeSelectionKeepsWordsInVisualLineOrderWhenGlyphHeightsDiffer() {
+        val first = DetectedPdfWord(
+            text = "Large", bounds = android.graphics.RectF(10f, 8f, 48f, 28f), pageIndex = 0
+        )
+        val second = DetectedPdfWord(
+            text = "small", bounds = android.graphics.RectF(54f, 13f, 83f, 27f), pageIndex = 0
+        )
+        val third = DetectedPdfWord(
+            text = "next", bounds = android.graphics.RectF(10f, 34f, 42f, 49f), pageIndex = 0
+        )
+        val fourth = DetectedPdfWord(
+            text = "line", bounds = android.graphics.RectF(48f, 35f, 77f, 49f), pageIndex = 0
+        )
+        val shuffled = listOf(fourth, second, third, first)
+        assertEquals(
+            listOf("Large", "small", "next", "line"),
+            PdfTextExtractionEngine.getWordsInRange(first, fourth, shuffled).map { it.text }
+        )
+    }
+
+    @Test
+    fun rangeSelectionKeepsNormalParagraphInTopToBottomOrder() {
+        val first = DetectedPdfWord(
+            text = "This", bounds = android.graphics.RectF(10f, 10f, 35f, 24f), pageIndex = 0
+        )
+        val second = DetectedPdfWord(
+            text = "is", bounds = android.graphics.RectF(45f, 10f, 58f, 24f), pageIndex = 0
+        )
+        val third = DetectedPdfWord(
+            text = "normal", bounds = android.graphics.RectF(80f, 10f, 125f, 24f), pageIndex = 0
+        )
+        val fourth = DetectedPdfWord(
+            text = "paragraph", bounds = android.graphics.RectF(10f, 32f, 75f, 46f), pageIndex = 0
+        )
+        val fifth = DetectedPdfWord(
+            text = "continues", bounds = android.graphics.RectF(85f, 32f, 150f, 46f), pageIndex = 0
+        )
+        val words = listOf(fifth, third, first, fourth, second)
+
+        assertEquals(
+            listOf("This", "is", "normal", "paragraph", "continues"),
+            PdfTextExtractionEngine.getWordsInRange(first, fifth, words).map { it.text }
+        )
+    }
+
+    @Test
+    fun narrowColumnRangeSelectionIsStableWhenSelectedInReverse() {
+        val leftTop = DetectedPdfWord(
+            text = "LeftTop", bounds = android.graphics.RectF(10f, 10f, 43f, 24f), pageIndex = 0
+        )
+        val leftBottom = DetectedPdfWord(
+            text = "LeftBottom", bounds = android.graphics.RectF(10f, 32f, 68f, 46f), pageIndex = 0
+        )
+        val rightTop = DetectedPdfWord(
+            text = "RightTop", bounds = android.graphics.RectF(90f, 10f, 135f, 24f), pageIndex = 0
+        )
+        val rightBottom = DetectedPdfWord(
+            text = "RightBottom", bounds = android.graphics.RectF(90f, 32f, 152f, 46f), pageIndex = 0
+        )
+
+        assertEquals(
+            listOf("LeftTop", "LeftBottom", "RightTop", "RightBottom"),
+            PdfTextExtractionEngine.getWordsInRange(
+                rightBottom, leftTop, listOf(rightBottom, rightTop, leftBottom, leftTop)
+            ).map { it.text }
         )
     }
 
@@ -163,4 +288,76 @@ class PdfTextExtractionEngineTest {
             assertEquals(0, words.size)
         }
     }
+
+    @Test
+    fun rangeSelectionKeepsTwoColumnReadingOrder() {
+        val leftTop = DetectedPdfWord(
+            text = "LeftTop", bounds = android.graphics.RectF(10f, 10f, 55f, 24f), pageIndex = 0
+        )
+        val leftBottom = DetectedPdfWord(
+            text = "LeftBottom", bounds = android.graphics.RectF(10f, 32f, 70f, 46f), pageIndex = 0
+        )
+        val rightTop = DetectedPdfWord(
+            text = "RightTop", bounds = android.graphics.RectF(220f, 10f, 275f, 24f), pageIndex = 0
+        )
+        val rightBottom = DetectedPdfWord(
+            text = "RightBottom", bounds = android.graphics.RectF(220f, 32f, 290f, 46f), pageIndex = 0
+        )
+
+        assertEquals(
+            listOf("LeftTop", "LeftBottom", "RightTop", "RightBottom"),
+            PdfTextExtractionEngine.getWordsInRange(
+                leftTop, rightBottom, listOf(rightBottom, rightTop, leftBottom, leftTop)
+            ).map { it.text }
+        )
+    }
+
+
+    @Test
+    fun rangeSelectionKeepsReadingOrderForCloselySpacedColumns() {
+        val leftTop = DetectedPdfWord(
+            text = "LeftTop", bounds = android.graphics.RectF(10f, 10f, 43f, 24f), pageIndex = 0
+        )
+        val leftBottom = DetectedPdfWord(
+            text = "LeftBottom", bounds = android.graphics.RectF(10f, 32f, 68f, 46f), pageIndex = 0
+        )
+        val rightTop = DetectedPdfWord(
+            text = "RightTop", bounds = android.graphics.RectF(115f, 10f, 160f, 24f), pageIndex = 0
+        )
+        val rightBottom = DetectedPdfWord(
+            text = "RightBottom", bounds = android.graphics.RectF(115f, 32f, 177f, 46f), pageIndex = 0
+        )
+
+        assertEquals(
+            listOf("LeftTop", "LeftBottom", "RightTop", "RightBottom"),
+            PdfTextExtractionEngine.getWordsInRange(
+                leftTop, rightBottom, listOf(rightBottom, rightTop, leftBottom, leftTop)
+            ).map { it.text }
+        )
+    }
+
+
+    @Test
+    fun rangeSelectionKeepsReadingOrderWithNarrowColumnGutter() {
+        val leftTop = DetectedPdfWord(
+            text = "LeftTop", bounds = android.graphics.RectF(10f, 10f, 43f, 24f), pageIndex = 0
+        )
+        val leftBottom = DetectedPdfWord(
+            text = "LeftBottom", bounds = android.graphics.RectF(10f, 32f, 68f, 46f), pageIndex = 0
+        )
+        val rightTop = DetectedPdfWord(
+            text = "RightTop", bounds = android.graphics.RectF(90f, 10f, 135f, 24f), pageIndex = 0
+        )
+        val rightBottom = DetectedPdfWord(
+            text = "RightBottom", bounds = android.graphics.RectF(90f, 32f, 152f, 46f), pageIndex = 0
+        )
+
+        assertEquals(
+            listOf("LeftTop", "LeftBottom", "RightTop", "RightBottom"),
+            PdfTextExtractionEngine.getWordsInRange(
+                leftTop, rightBottom, listOf(rightBottom, rightTop, leftBottom, leftTop)
+            ).map { it.text }
+        )
+    }
+
 }

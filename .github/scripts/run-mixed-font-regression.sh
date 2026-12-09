@@ -19,8 +19,17 @@ test "$api_level" = "30"
 test "$boot_completed" = "1"
 
 adb logcat -c
-echo "Running the single Mixed Font regression test..."
-gradle --no-configuration-cache connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.example.engine.pdfbox.PdfCraftNativeTextEditEngineInstrumentedTest#preservesSelectedRunStyleInsideMixedFontParagraph
+echo "Running embedded Type0 font ToUnicode Unicode-Latin regression test..."
+gradle --no-configuration-cache connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.example.engine.pdfbox.PdfCraftNativeTextEditEngineInstrumentedTest#editsUnicodeLatinTextThroughEmbeddedType0ToUnicodeMap
+
+echo "Running custom Type 3 Encoding/Differences + ToUnicode regression test..."
+gradle --no-configuration-cache connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.example.engine.pdfbox.PdfCraftNativeTextEditEngineInstrumentedTest#deletesAppGeneratedType3TextUsingItsToUnicodeMapping
+
+echo "Running safe rejection test for missing glyphs in subset-embedded fonts..."
+gradle --no-configuration-cache connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.example.engine.pdfbox.PdfCraftNativeTextEditEngineInstrumentedTest#rejectsVietnameseReplacementWhenSubsetFontLacksNewGlyphs
+
+echo "Running Vietnamese Latin Extended Additional Type0 regression test with a full embedded font..."
+gradle --no-configuration-cache connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.example.engine.pdfbox.PdfCraftNativeTextEditEngineInstrumentedTest#editsVietnameseLatinExtendedAdditionalTextWithFullEmbeddedType0Font
 
 echo "=== PdfCraft style diagnostics ==="
 adb logcat -d -v threadtime -s PdfCraftStyleRange:I

@@ -71,6 +71,52 @@ class PdfCraftNativeTextEditEngineInstrumentedTest {
     }
 
     @Test
+    fun editsEnglishParagraphAcrossSeparatePageContentStreams() = runBlocking {
+        val source = File(context.cacheDir, "pdfcraft-multiple-streams-source-${System.nanoTime()}.pdf")
+        PDDocument().use { document ->
+            val page = PDPage(PDRectangle(420f, 600f))
+            document.addPage(page)
+            PDPageContentStream(document, page).use { stream ->
+                stream.beginText()
+                stream.setFont(PDType1Font.HELVETICA, 12f)
+                stream.newLineAtOffset(52f, 520f)
+                stream.showText("Start original ")
+                stream.endText()
+            }
+            PDPageContentStream(
+                document,
+                page,
+                PDPageContentStream.AppendMode.APPEND,
+                true,
+                true
+            ).use { stream ->
+                stream.beginText()
+                stream.setFont(PDType1Font.HELVETICA, 12f)
+                stream.newLineAtOffset(52f, 504f)
+                stream.showText("phrase End")
+                stream.endText()
+            }
+            document.save(source)
+        }
+
+        val sourceText = PDDocument.load(source).use { PDFTextStripper().getText(it) }
+        assertTrue("Fixture must contain both separate content streams", sourceText.contains("Start original") && sourceText.contains("phrase End"))
+
+        val output = engine.replaceText(
+            sourceUri = Uri.fromFile(source),
+            pageIndex = 0,
+            oldText = "original phrase",
+            newText = "updated English phrase",
+            outputFileName = "pdfcraft-multiple-content-streams-test.pdf"
+        )
+        PDDocument.load(output).use { edited ->
+            val extracted = PDFTextStripper().getText(edited)
+            assertTrue("Replacement must survive reopening with the expected words: [$extracted]", normalizeExtractedText(extracted).contains("Start updated English phrase End"))
+            assertFalse(extracted.contains("Start original phrase End"))
+        }
+    }
+
+    @Test
     fun uniquelyMatchedTextCanBeEditedWhenTapBoundsSlightlyMissParagraph() = runBlocking {
         val source = createPdf("Start original phrase End")
         val output = engine.replaceText(
@@ -229,6 +275,128 @@ class PdfCraftNativeTextEditEngineInstrumentedTest {
             val extracted = PDFTextStripper().getText(edited)
             assertTrue(extracted.contains("Start a much longer embedded-font replacement End"))
             assertFalse(extracted.contains("Start original phrase End"))
+        }
+    }
+
+    @Test
+    fun editsUnicodeLatinTextThroughEmbeddedType0ToUnicodeMap() = runBlocking {
+        val source = File(context.cacheDir, "pdfcraft-to-unicode-source-${System.nanoTime()}.pdf")
+        val systemFont = File("/system/fonts/Roboto-Regular.ttf")
+        assertTrue("The Android test emulator must provide its Roboto font", systemFont.isFile)
+        PDDocument().use { document ->
+            val page = PDPage(PDRectangle(520f, 600f))
+            document.addPage(page)
+            val embeddedFont = systemFont.inputStream().use { PDType0Font.load(document, it) }
+            PDPageContentStream(document, page).use { stream ->
+                stream.beginText()
+                stream.newLineAtOffset(52f, 520f)
+                stream.setFont(embeddedFont, 15f)
+                stream.showText("Start Crème brûlée — résumé End")
+                stream.endText()
+            }
+            document.save(source)
+        }
+
+        val sourceText = PDDocument.load(source).use { PDFTextStripper().getText(it) }
+        assertTrue("Fixture must expose Unicode through its ToUnicode map: [$sourceText]", sourceText.contains("Crème brûlée — résumé"))
+        val bounds = findOccurrenceBounds(source, "Crème brûlée", occurrence = 0)
+        val before = readGlyphs(source)
+        val output = engine.replaceText(
+            sourceUri = Uri.fromFile(source),
+            pageIndex = 0,
+            oldText = "Crème brûlée",
+            newText = "Déjà vu",
+            outputFileName = "pdfcraft-to-unicode-edit-test.pdf",
+            selectionBounds = bounds
+        )
+        val after = readGlyphs(output)
+        val originalTarget = before.first { it.unicode == "C" }
+        val replacementStart = after.first { it.unicode == "D" }
+        assertEquals(
+            "Unicode replacement must retain the embedded Type0 font",
+            normalizeFontIdentityForTest(originalTarget.fontName),
+            normalizeFontIdentityForTest(replacementStart.fontName)
+        )
+        assertEquals("Unicode replacement must retain the source font size", 15f, replacementStart.fontSize, 0.01f)
+        PDDocument.load(output).use { edited ->
+            val extracted = PDFTextStripper().getText(edited)
+            assertTrue("Edited Unicode text must remain searchable after reopening: [$extracted]", extracted.contains("Start Déjà vu — résumé End"))
+            assertFalse(extracted.contains("Crème brûlée"))
+        }
+    }
+
+    @Test
+    fun rejectsVietnameseReplacementWhenSubsetFontLacksNewGlyphs() = runBlocking {
+        val source = File(context.cacheDir, "pdfcraft-vietnamese-subset-source-${System.nanoTime()}.pdf")
+        val systemFont = File("/system/fonts/Roboto-Regular.ttf")
+        assertTrue("The Android test emulator must provide its Roboto font", systemFont.isFile)
+        PDDocument().use { document ->
+            val page = PDPage(PDRectangle(520f, 600f))
+            document.addPage(page)
+            // Default loading embeds a subset containing only the source phrase's glyphs.
+            val embeddedFont = systemFont.inputStream().use { PDType0Font.load(document, it) }
+            PDPageContentStream(document, page).use { stream ->
+                stream.beginText()
+                stream.newLineAtOffset(52f, 520f)
+                stream.setFont(embeddedFont, 15f)
+                stream.showText("Start Tiếng Việt End")
+                stream.endText()
+            }
+            document.save(source)
+        }
+
+        val result = runCatching {
+            PdfNativeTextEditEngine(context).replaceText(
+                sourceUri = Uri.fromFile(source),
+                pageIndex = 0,
+                oldText = "Tiếng Việt",
+                newText = "Tiếng Việt mới",
+                outputFileName = "pdfcraft-vietnamese-subset-rejection-test.pdf"
+            )
+        }
+        assertTrue("A subset font without the new 'm' glyph must be rejected safely", result.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(
+            "The error must explain the missing embedded-font glyph limitation",
+            result.exceptionOrNull()?.message.orEmpty().contains("embedded PDF font does not contain every character")
+        )
+        PDDocument.load(source).use { original ->
+            assertTrue(PDFTextStripper().getText(original).contains("Start Tiếng Việt End"))
+        }
+    }
+
+    @Test
+    fun editsVietnameseLatinExtendedAdditionalTextWithFullEmbeddedType0Font() = runBlocking {
+        val source = File(context.cacheDir, "pdfcraft-vietnamese-fullfont-source-${System.nanoTime()}.pdf")
+        val systemFont = File("/system/fonts/Roboto-Regular.ttf")
+        assertTrue("The Android test emulator must provide its Roboto font", systemFont.isFile)
+        PDDocument().use { document ->
+            val page = PDPage(PDRectangle(520f, 600f))
+            document.addPage(page)
+            // Embed the complete font so the replacement phrase can use glyphs not in the source phrase.
+            val embeddedFont = systemFont.inputStream().use { PDType0Font.load(document, it, false) }
+            PDPageContentStream(document, page).use { stream ->
+                stream.beginText()
+                stream.newLineAtOffset(52f, 520f)
+                stream.setFont(embeddedFont, 15f)
+                stream.showText("Start Tiếng Việt End")
+                stream.endText()
+            }
+            document.save(source)
+        }
+
+        val sourceText = PDDocument.load(source).use { PDFTextStripper().getText(it) }
+        assertTrue("Fixture must contain Latin Extended Additional characters: [$sourceText]", sourceText.contains("Tiếng Việt"))
+        val output = PdfNativeTextEditEngine(context).replaceText(
+            sourceUri = Uri.fromFile(source),
+            pageIndex = 0,
+            oldText = "Tiếng Việt",
+            newText = "Tiếng Việt mới",
+            outputFileName = "pdfcraft-vietnamese-latin-extended-test.pdf"
+        )
+        PDDocument.load(output).use { edited ->
+            val extracted = PDFTextStripper().getText(edited)
+            assertTrue("Vietnamese replacement must remain searchable after reopening: [$extracted]", extracted.contains("Start Tiếng Việt mới End"))
+            assertFalse(extracted.contains("Start Tiếng Việt End"))
         }
     }
 
@@ -443,7 +611,7 @@ class PdfCraftNativeTextEditEngineInstrumentedTest {
 
     @Test
     fun deletingNativeTextLeavesTheRenderedPaperWhiteAtTheDeletedGlyphLocation() = runBlocking {
-        val source = createPdf("Keep remove Keep")
+        val source = createPdf("Keep remove")
         val tappedBounds = findOccurrenceBounds(source, "remove", occurrence = 0)
         val output = engine.replaceText(
             sourceUri = Uri.fromFile(source),
@@ -738,6 +906,109 @@ class PdfCraftNativeTextEditEngineInstrumentedTest {
         }
         return source
     }
+
+    @Test
+    fun appStyleWordSelectionCanReplaceEnglishAcrossSeparateTextRuns() = runBlocking {
+        val source = File(context.cacheDir, "pdfcraft-app-selection-source-${System.nanoTime()}.pdf")
+        PDDocument().use { document ->
+            val page = PDPage(PDRectangle(420f, 600f))
+            document.addPage(page)
+            PDPageContentStream(document, page).use { stream ->
+                stream.beginText()
+                stream.setFont(PDType1Font.HELVETICA, 14f)
+                stream.newLineAtOffset(52f, 520f)
+                // Simulate separately emitted text runs with natural word spacing.
+                stream.showText("Start ")
+                stream.showText("original")
+                stream.showText(" phrase")
+                stream.showText(" End")
+                stream.endText()
+            }
+            document.save(source)
+        }
+
+        // This is the same native-word extraction and range-selection path used by the app.
+        val extractedWords = com.example.engine.editor.PdfTextExtractionEngine.extractWordsFromPage(
+            context = context,
+            pageBitmap = null,
+            pageIndex = 0,
+            pageWidthPt = 420,
+            pageHeightPt = 600,
+            sourceUri = Uri.fromFile(source)
+        )
+        val targetWords = extractedWords.filter { it.text == "original" || it.text == "phrase" }
+            .sortedBy { it.bounds.left }
+        assertEquals("original phrase", targetWords.joinToString(" ") { it.text })
+        assertEquals(2, targetWords.size)
+
+        val selectionBounds = RectF(
+            targetWords.minOf { it.bounds.left },
+            targetWords.minOf { it.bounds.top },
+            targetWords.maxOf { it.bounds.right },
+            targetWords.maxOf { it.bounds.bottom }
+        )
+        val output = engine.replaceText(
+            sourceUri = Uri.fromFile(source),
+            pageIndex = 0,
+            oldText = targetWords.joinToString(" ") { it.text }.trim(),
+            newText = "updated English phrase",
+            outputFileName = "pdfcraft-app-selection-output.pdf",
+            selectionBounds = selectionBounds
+        )
+        PDDocument.load(output).use { edited ->
+            val extracted = PDFTextStripper().getText(edited)
+            assertTrue("App-style selected text must be replaced; extracted=[$extracted]",
+                extracted.contains("Start updated English phrase End"))
+            assertFalse(extracted.contains("Start original phrase End"))
+        }
+    }
+
+    @Test
+    fun replacesEnglishPhraseSplitAcrossSeparateTjOperators() = runBlocking {
+        val source = File(context.cacheDir, "pdfcraft-separate-tj-source-${System.nanoTime()}.pdf")
+        PDDocument().use { document ->
+            val page = PDPage(PDRectangle(420f, 600f))
+            document.addPage(page)
+            PDPageContentStream(document, page).use { stream ->
+                stream.beginText()
+                stream.setFont(PDType1Font.HELVETICA, 12f)
+                stream.newLineAtOffset(40f, 540f)
+                // Each showText call writes a distinct Tj operator, as found in PDFs
+                // that split a visually continuous English phrase into separate runs.
+                stream.showText("Start ")
+                stream.showText("original")
+                stream.showText(" phrase")
+                stream.showText(" End")
+                stream.endText()
+            }
+            document.save(source)
+        }
+
+        PDDocument.load(source).use { original ->
+            assertTrue(
+                "Fixture must expose the complete phrase to text extraction",
+                PDFTextStripper().getText(original).contains("Start original phrase End")
+            )
+        }
+        val bounds = findOccurrenceBounds(source, "original phrase", occurrence = 0)
+        val output = engine.replaceText(
+            sourceUri = Uri.fromFile(source),
+            pageIndex = 0,
+            oldText = "original phrase",
+            newText = "updated English phrase",
+            outputFileName = "pdfcraft-separate-tj-edit-test.pdf",
+            selectionBounds = bounds
+        )
+        PDDocument.load(output).use { edited ->
+            val extracted = PDFTextStripper().getText(edited)
+            assertTrue("Replacement across separate Tj operators must be searchable: [$extracted]",
+                extracted.contains("Start updated English phrase End"))
+            assertFalse("The original selected phrase must be removed",
+                extracted.contains("Start original phrase End"))
+        }
+    }
+
+    private fun normalizeExtractedText(text: String): String = text.replace(Regex("\\s+"), " ").trim()
 
     private fun normalizeFontIdentityForTest(name: String): String =
         name.substringAfterLast('+').lowercase().filter { it.isLetterOrDigit() }

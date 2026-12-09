@@ -324,8 +324,8 @@ class PdfEditorViewModel(
     }
 
     /**
-     * Permanently removes selected content by rasterizing every PDF page at 300 DPI,
-     * applying opaque redaction blocks, and rebuilding an image-only PDF.
+     * Removes selected native text from its content stream, or reconstructs the affected
+     * page region for scanned OCR text while preserving all unselected PDF pages.
      */
     fun deleteSelectedWords() {
         val words = _selectedWords.value

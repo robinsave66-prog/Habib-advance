@@ -51,12 +51,17 @@ class PdfNativeTextEditEngine(private val context: Context) {
         require(pageIndex >= 0) { "Page index cannot be negative." }
         require(oldText.isNotBlank()) { "Select some existing PDF text first." }
         val hasBengaliText = containsBengali(oldText) || containsBengali(newText)
-        // Empty replacement is deletion, not Bengali text insertion. Route deletion through
-        // the original content-stream path so app-generated Type 3 Bengali glyphs can be removed.
-        val bengaliEdit = hasBengaliText && newText.isNotEmpty()
-        if (bengaliEdit) {
-            require(containsBengali(oldText) && containsBengali(newText)) {
-                "Bengali native editing requires Bengali text in both the selected phrase and replacement."
+        val hasArabicText = containsArabic(oldText) || containsArabic(newText)
+        // Empty replacement is deletion, not Unicode-script insertion. Route it through the
+        // original content-stream path so existing Type 3 glyphs can also be removed safely.
+        val complexScriptEdit = (hasBengaliText || hasArabicText) && newText.isNotEmpty()
+        if (complexScriptEdit) {
+            val matchingBengali = containsBengali(oldText) && containsBengali(newText) &&
+                !containsArabic(oldText) && !containsArabic(newText)
+            val matchingArabic = containsArabic(oldText) && containsArabic(newText) &&
+                !containsBengali(oldText) && !containsBengali(newText)
+            require(matchingBengali || matchingArabic) {
+                "Native Unicode editing requires the selected phrase and replacement to use the same supported script (Bengali or Arabic)."
             }
         } else if (newText.isNotEmpty()) {
             require(isSupportedSimpleText(oldText) && isSupportedSimpleText(newText)) {
@@ -77,7 +82,7 @@ class PdfNativeTextEditEngine(private val context: Context) {
                     "The selected page does not exist."
                 }
                 val page = document.getPage(pageIndex)
-                if (bengaliEdit) {
+                if (complexScriptEdit) {
                     PdfBengaliNativeTextEngine(context).replace(document, page, oldText, newText)
                 } else {
                 val parser = PDFStreamParser(page)
@@ -110,6 +115,18 @@ class PdfNativeTextEditEngine(private val context: Context) {
                     val font = activeFont
                         ?: throw IllegalArgumentException("The selected text has no supported active PDF font.")
                     require(activeFontSize > 0f) { "The selected text has an invalid font size." }
+                    // A subset-embedded PDF font may not contain glyphs that were never used
+                    // in the original document. Check before measuring width so PDFBox does
+                    // not throw an opaque encoding exception halfway through the edit.
+                    val replacementBytes = try {
+                        encodeText(font, newText)
+                    } catch (error: Exception) {
+                        throw IllegalArgumentException(
+                            "The embedded PDF font does not contain every character in the replacement text. " +
+                                "Use characters already present in the selected font, or choose a replacement font.",
+                            error
+                        )
+                    }
                     fun textAdvance(value: String): Float {
                         val glyphWidth = if (font is PDType3Font) {
                             type3CodesForText(font, value).sumOf { code -> font.getWidth(code).toDouble() }.toFloat()
@@ -124,8 +141,6 @@ class PdfNativeTextEditEngine(private val context: Context) {
                     }
 
                     val end = first + oldText.length
-                    val advanceCorrection = (textAdvance(newText) - textAdvance(oldText)) *
-                        1000f / activeFontSize
                     val replacement = COSArray()
 
                     // Keep every original TJ adjustment in its original prefix/suffix
@@ -144,11 +159,19 @@ class PdfNativeTextEditEngine(private val context: Context) {
                         replacement.add(COSString(encodeText(font, decoded.substring(prefixCursor, first))))
                     }
 
-                    if (newText.isNotEmpty()) replacement.add(COSString(encodeText(font, newText)))
+                    if (newText.isNotEmpty()) replacement.add(COSString(replacementBytes))
                     adjustments.filter { it.first > first && it.first <= end }
                         .forEach { replacement.add(it.second) }
-                    if (kotlin.math.abs(advanceCorrection) > 0.01f) {
-                        replacement.add(COSFloat(advanceCorrection))
+                    // Preserve the following text's original position unless the suffix
+                    // begins with a real word gap. In that case let it flow naturally so a
+                    // longer replacement cannot consume the original separating whitespace.
+                    val suffixHasLeadingGap = decoded.getOrNull(end)?.isWhitespace() == true
+                    if (!suffixHasLeadingGap) {
+                        val advanceCorrection = (textAdvance(newText) - textAdvance(oldText)) *
+                            1000f / activeFontSize
+                        if (kotlin.math.abs(advanceCorrection) > 0.01f) {
+                            replacement.add(COSFloat(advanceCorrection))
+                        }
                     }
 
                     var suffixCursor = end
@@ -391,6 +414,9 @@ class PdfNativeTextEditEngine(private val context: Context) {
     private fun containsBengali(value: String): Boolean =
         value.any { it.code in 0x0980..0x09FF }
 
+    private fun containsArabic(value: String): Boolean =
+        value.any { it.code in 0x0600..0x06FF || it.code in 0x0750..0x077F || it.code in 0x08A0..0x08FF }
+
     private fun isSupportedSimpleText(value: String): Boolean {
         if (value.isEmpty()) return false
         var offset = 0
@@ -398,7 +424,12 @@ class PdfNativeTextEditEngine(private val context: Context) {
             val codePoint = value.codePointAt(offset)
             val supported = codePoint in 0x20..0x7E ||
                 codePoint in 0x00A0..0x024F ||
-                codePoint in 0x2000..0x206F
+                codePoint in 0x0300..0x036F || // Combining diacritical marks used by decomposed Latin text.
+                codePoint in 0x1E00..0x1EFF || // Latin Extended Additional (e.g. Vietnamese).
+                codePoint in 0x2000..0x206F ||
+                codePoint in 0x2C60..0x2C7F || // Latin Extended-C.
+                codePoint in 0xA720..0xA7FF || // Latin Extended-D.
+                codePoint in 0xAB30..0xAB6F
             if (!supported) return false
             offset += Character.charCount(codePoint)
         }

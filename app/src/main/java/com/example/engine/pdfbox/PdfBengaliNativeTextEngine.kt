@@ -40,10 +40,9 @@ import kotlin.math.ceil
 import kotlin.math.max
 
 /**
- * Replaces one complete Bengali Tj run in-place with a Type 3 text glyph.
- * The glyph uses a high-resolution 1-bit stencil rendered by Android's Bengali
- * shaper, while the Type 3 font's ToUnicode map preserves searchable/selectable
- * Unicode text. No page redaction, page rasterization, or page-level image overlay
+ * Replaces one complete Bengali or Arabic Tj run in-place with a Type 3 text glyph.
+ * The glyph uses a high-resolution 1-bit stencil rendered by Android's text shaper,
+ * while the Type 3 font's ToUnicode map preserves searchable/selectable Unicode text. No page redaction, page rasterization, or page-level image overlay
  * is used. One Tj run is required so its original text matrix can be preserved.
  */
 internal class PdfBengaliNativeTextEngine(private val context: Context) {
@@ -54,12 +53,13 @@ internal class PdfBengaliNativeTextEngine(private val context: Context) {
         oldText: String,
         newText: String
     ) {
-        require(oldText.any { it.code in 0x0980..0x09FF } &&
-            newText.any { it.code in 0x0980..0x09FF }) {
-            "Both the selected text and replacement must contain Bengali characters."
-        }
-        require(newText.none { it.code in 0x0600..0x06FF }) {
-            "Bengali native editing does not include Arabic shaping."
+        val oldHasBengali = oldText.any { it.code in 0x0980..0x09FF }
+        val newHasBengali = newText.any { it.code in 0x0980..0x09FF }
+        val oldHasArabic = oldText.any { it.code in 0x0600..0x06FF || it.code in 0x0750..0x077F || it.code in 0x08A0..0x08FF }
+        val newHasArabic = newText.any { it.code in 0x0600..0x06FF || it.code in 0x0750..0x077F || it.code in 0x08A0..0x08FF }
+        require((oldHasBengali && newHasBengali && !oldHasArabic && !newHasArabic) ||
+            (oldHasArabic && newHasArabic && !oldHasBengali && !newHasBengali)) {
+            "The selected text and replacement must both use Bengali or both use Arabic."
         }
 
         val parser = PDFStreamParser(page)
@@ -242,10 +242,13 @@ internal class PdfBengaliNativeTextEngine(private val context: Context) {
         fontSize: Float,
         targetAdvance: Float
     ): PDType3Font {
-        val typeface = Typeface.createFromAsset(
-            context.assets,
-            "fonts/NotoSansBengali[wdth,wght].ttf"
-        )
+        // Bengali uses the bundled Noto face. Android's system fallback chain supplies
+        // Arabic-capable glyphs for Arabic runs, while StaticLayout performs contextual shaping.
+        val typeface = if (text.any { it.code in 0x0980..0x09FF }) {
+            Typeface.createFromAsset(context.assets, "fonts/NotoSansBengali[wdth,wght].ttf")
+        } else {
+            Typeface.create("sans-serif", Typeface.NORMAL)
+        }
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
             color = Color.WHITE
             textSize = 1000f

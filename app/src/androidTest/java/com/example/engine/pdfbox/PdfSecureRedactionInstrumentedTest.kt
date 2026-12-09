@@ -40,6 +40,15 @@ class PdfSecureRedactionInstrumentedTest {
                 stream.showText("CONFIDENTIAL 12345")
                 stream.endText()
             }
+            val untouchedPage = PDPage(PDRectangle(300f, 400f))
+            document.addPage(untouchedPage)
+            PDPageContentStream(document, untouchedPage).use { stream ->
+                stream.beginText()
+                stream.setFont(PDType1Font.HELVETICA, 16f)
+                stream.newLineAtOffset(40f, 200f)
+                stream.showText("KEEP THIS PAGE SEARCHABLE")
+                stream.endText()
+            }
             document.save(source)
         }
 
@@ -54,8 +63,11 @@ class PdfSecureRedactionInstrumentedTest {
             )
             val redactedFile = requireNotNull(output)
             PDDocument.load(redactedFile).use { redacted ->
-                assertTrue(redacted.numberOfPages == 1)
-                assertTrue(PDFTextStripper().getText(redacted).isBlank())
+                assertTrue("Unselected pages must remain in the document", redacted.numberOfPages == 2)
+                assertTrue("Text on the redacted page must no longer be searchable",
+                    PDFTextStripper().getText(redacted).contains("CONFIDENTIAL 12345").not())
+                assertTrue("Untouched page text must remain searchable",
+                    PDFTextStripper().getText(redacted).contains("KEEP THIS PAGE SEARCHABLE"))
                 val resources = redacted.getPage(0).resources
                 assertTrue(resources.xObjectNames.any { name -> resources.getXObject(name) is PDImageXObject })
             }

@@ -7,6 +7,7 @@ on:
       - '.github/workflows/mixed-font-regression.yml'
       - 'app/src/main/java/com/example/engine/pdfbox/PdfCraftNativeTextEditEngine.kt'
       - 'app/src/androidTest/java/com/example/engine/pdfbox/PdfCraftNativeTextEditEngineInstrumentedTest.kt'
+      - '.github/scripts/run-mixed-font-regression.sh'
   workflow_dispatch:
 
 permissions:
