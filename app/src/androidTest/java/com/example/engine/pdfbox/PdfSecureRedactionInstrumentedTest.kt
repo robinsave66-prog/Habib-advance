@@ -59,6 +59,19 @@ class PdfSecureRedactionInstrumentedTest {
             document.documentCatalog.cosObject.setItem(COSName.getPDFName("AF"), COSArray())
             page.cosObject.setItem(COSName.AA, COSDictionary())
             page.cosObject.setItem(COSName.getPDFName("AF"), COSArray())
+            page.cosObject.setItem(COSName.METADATA, COSDictionary())
+            page.cosObject.setItem(COSName.getPDFName("PieceInfo"), COSDictionary())
+            page.cosObject.setItem(COSName.getPDFName("StructParents"), com.tom_roush.pdfbox.cos.COSInteger.get(0))
+            val catalog = document.documentCatalog.cosObject
+            catalog.setItem(COSName.getPDFName("StructTreeRoot"), COSDictionary().apply {
+                setItem(COSName.getPDFName("ActualText"), com.tom_roush.pdfbox.cos.COSString("PRIVATE ALTERNATE TEXT"))
+            })
+            catalog.setItem(COSName.getPDFName("MarkInfo"), COSDictionary())
+            catalog.setItem(COSName.getPDFName("Outlines"), COSDictionary())
+            catalog.setItem(COSName.getPDFName("Threads"), COSArray())
+            catalog.setItem(COSName.getPDFName("Perms"), COSDictionary())
+            catalog.setItem(COSName.getPDFName("DSS"), COSDictionary())
+            catalog.setItem(COSName.getPDFName("Collection"), COSDictionary())
             document.documentCatalog.cosObject.setItem(COSName.NAMES, COSDictionary().apply {
                 setItem(COSName.EMBEDDED_FILES, COSDictionary())
             })
@@ -82,8 +95,21 @@ class PdfSecureRedactionInstrumentedTest {
                 assertTrue("XMP metadata must be removed", !catalog.containsKey(COSName.METADATA))
                 assertTrue("Catalog actions must be removed", !catalog.containsKey(COSName.AA) && !catalog.containsKey(COSName.OPEN_ACTION))
                 assertTrue("Associated embedded files must be removed", !catalog.containsKey(COSName.getPDFName("AF")))
-                assertTrue("Page actions and associated files must be removed",
-                    redacted.pages.all { !it.cosObject.containsKey(COSName.AA) && !it.cosObject.containsKey(COSName.getPDFName("AF")) })
+                assertTrue("Structure trees and alternate text must be removed", !catalog.containsKey(COSName.getPDFName("StructTreeRoot")))
+                assertTrue("Mark information must be removed", !catalog.containsKey(COSName.getPDFName("MarkInfo")))
+                assertTrue("Bookmarks and article threads must be removed",
+                    !catalog.containsKey(COSName.getPDFName("Outlines")) && !catalog.containsKey(COSName.getPDFName("Threads")))
+                assertTrue("Permission and document security stores must be removed",
+                    !catalog.containsKey(COSName.getPDFName("Perms")) && !catalog.containsKey(COSName.getPDFName("DSS")))
+                assertTrue("Collection data must be removed", !catalog.containsKey(COSName.getPDFName("Collection")))
+                assertTrue("Page actions, metadata, and associated files must be removed",
+                    redacted.pages.all {
+                        !it.cosObject.containsKey(COSName.AA) &&
+                            !it.cosObject.containsKey(COSName.getPDFName("AF")) &&
+                            !it.cosObject.containsKey(COSName.METADATA) &&
+                            !it.cosObject.containsKey(COSName.getPDFName("PieceInfo")) &&
+                            !it.cosObject.containsKey(COSName.getPDFName("StructParents"))
+                    })
                 assertTrue("Document information must be cleared",
                     redacted.documentInformation.cosObject.keySet().isEmpty())
             }
