@@ -437,6 +437,11 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
                 val resources = document.getPage(pageIndex).resources ?: return@use null
                 resources.fontNames.firstNotNullOfOrNull { resourceName ->
                     val font = runCatching { resources.getFont(resourceName) }.getOrNull() ?: return@firstNotNullOfOrNull null
+                    // Base-14 fonts (Helvetica/Times/Courier) are not embedded programs.
+                    // Passing their page resource key as font_resource makes PdfCraft use
+                    // the resource's regular face and drops the selected bold/italic style.
+                    // Let these fonts use the explicit family + bold/italic mapping below.
+                    if (!font.isEmbedded) return@firstNotNullOfOrNull null
                     val face = safePdfFontName { font.name }
                     resourceName.name.takeIf { normalizeFontIdentity(face) == wanted }
                 }
