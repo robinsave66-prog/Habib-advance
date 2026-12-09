@@ -48,12 +48,6 @@ abstract class PreparePdfCraftSource : DefaultTask() {
       workingDir(dir)
       commandLine("git", "restore", "--source=HEAD", "--worktree", "crates/automation/src/dispatch.rs")
     }
-    val styledSource = File(dir, "crates/edit/src/text_regions/styled.rs")
-    logger.lifecycle("PDFCRAFT_STYLED_SOURCE_BEGIN")
-    styledSource.readLines().forEachIndexed { index, line ->
-      if (index in 35..75) logger.lifecycle("${index + 1}: $line")
-    }
-    logger.lifecycle("PDFCRAFT_STYLED_SOURCE_END")
     execOperations.exec {
       workingDir(dir)
       commandLine("git", "apply", sourcePatch.get().asFile.absolutePath)
