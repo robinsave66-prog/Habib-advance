@@ -647,4 +647,4 @@ class PdfTextEditEngine(context: Context) {
     }
 }
 
-// Trigger CI for the corrected PdfCraft patch.
+// Trigger CI for corrected PdfCraft patch after hunk context-count fix.
