@@ -114,6 +114,11 @@ class PdfSecureRedactionEngine(private val context: Context) {
             page.cosObject.removeItem(COSName.ANNOTS)
             page.cosObject.removeItem(COSName.AA)
             page.cosObject.removeItem(COSName.getPDFName("AF"))
+            // Page-level metadata and private application data may contain alternate
+            // text or copies of content not represented by the visible page stream.
+            page.cosObject.removeItem(COSName.METADATA)
+            page.cosObject.removeItem(COSName.getPDFName("PieceInfo"))
+            page.cosObject.removeItem(COSName.getPDFName("StructParents"))
         }
         val catalog = document.documentCatalog.cosObject
         // /AcroForm contains the interactive form field tree. /Names may contain
@@ -124,6 +129,16 @@ class PdfSecureRedactionEngine(private val context: Context) {
         catalog.removeItem(COSName.AA)
         catalog.removeItem(COSName.OPEN_ACTION)
         catalog.removeItem(COSName.getPDFName("AF"))
+        // Structure trees can retain /ActualText and alternate descriptions for
+        // content removed from the visible page. Bookmarks and article threads can
+        // also retain sensitive text or references to the original content.
+        catalog.removeItem(COSName.getPDFName("StructTreeRoot"))
+        catalog.removeItem(COSName.getPDFName("MarkInfo"))
+        catalog.removeItem(COSName.getPDFName("Outlines"))
+        catalog.removeItem(COSName.getPDFName("Threads"))
+        catalog.removeItem(COSName.getPDFName("Perms"))
+        catalog.removeItem(COSName.getPDFName("DSS"))
+        catalog.removeItem(COSName.getPDFName("Collection"))
         // Remove the complete Info dictionary so title, author, subject, keywords,
         // creator, producer, and custom document properties are not retained.
         document.documentInformation.cosObject.clear()
