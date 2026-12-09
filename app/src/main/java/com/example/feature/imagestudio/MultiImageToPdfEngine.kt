@@ -7,11 +7,13 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
+import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.io.IOException
 import java.util.UUID
 
 enum class PageSizeStandard(val title: String, val widthPt: Int, val heightPt: Int) {
@@ -64,8 +66,12 @@ object MultiImageToPdfEngine {
         settings: PdfPageSettings,
         outputFileName: String
     ): File = withContext(Dispatchers.IO) {
+        require(images.isNotEmpty()) { "Select at least one image before creating a PDF." }
+
         val docsDir = File(context.filesDir, "documents")
-        if (!docsDir.exists()) docsDir.mkdirs()
+        if (!docsDir.exists() && !docsDir.mkdirs()) {
+            throw IOException("Could not create the documents folder.")
+        }
 
         val safeName = if (outputFileName.endsWith(".pdf", ignoreCase = true)) {
             outputFileName.trim().replace("\\s+".toRegex(), "_")
@@ -97,10 +103,26 @@ object MultiImageToPdfEngine {
                 var inputStream: InputStream? = null
                 var sourceBitmap: Bitmap? = null
                 try {
+                    // Read image dimensions first, then sample large camera photos before decoding.
+                    // A 2.5x page-pixel target keeps print quality while avoiding full-resolution OOMs.
+                    val maxDecodeDimension = (maxOf(pageWidth, pageHeight) * 2.5f).toInt().coerceAtLeast(1)
+                    val boundsOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    context.contentResolver.openInputStream(item.uri)?.use { boundsStream ->
+                        BitmapFactory.decodeStream(boundsStream, null, boundsOptions)
+                    } ?: throw IOException("Cannot open image: ${item.name}")
+                    if (boundsOptions.outWidth <= 0 || boundsOptions.outHeight <= 0) {
+                        throw IOException("Unsupported or damaged image: ${item.name}")
+                    }
+                    val decodeOptions = BitmapFactory.Options().apply {
+                        inSampleSize = calculateInSampleSize(boundsOptions.outWidth, boundsOptions.outHeight, maxDecodeDimension)
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                    }
                     inputStream = context.contentResolver.openInputStream(item.uri)
-                    val rawBitmap = BitmapFactory.decodeStream(inputStream)
+                        ?: throw IOException("Cannot reopen image: ${item.name}")
+                    val rawBitmap = BitmapFactory.decodeStream(inputStream, null, decodeOptions)
+                        ?: throw IOException("Could not decode image: ${item.name}")
 
-                    if (rawBitmap != null) {
+                    run {
                         // Apply rotation if needed
                         val rotatedBitmap = if (item.rotationDegrees % 360f != 0f) {
                             val matrix = Matrix().apply { postRotate(item.rotationDegrees) }
@@ -183,12 +205,7 @@ object MultiImageToPdfEngine {
                         canvas.drawText(item.caption, pageWidth / 2f, capY, capPaint)
                     }
                 } catch (e: Exception) {
-                    val paint = android.graphics.Paint().apply {
-                        color = Color.LTGRAY
-                        textSize = 14f
-                        textAlign = android.graphics.Paint.Align.CENTER
-                    }
-                    canvas.drawText("Image could not be rendered", pageWidth / 2f, pageHeight / 2f, paint)
+                    throw IOException("Failed to add image '${item.name}' to the PDF: ${e.localizedMessage ?: e.javaClass.simpleName}", e)
                 } finally {
                     sourceBitmap?.recycle()
                     inputStream?.close()
@@ -201,12 +218,26 @@ object MultiImageToPdfEngine {
                 pdfDoc.writeTo(out)
             }
             pdfDoc.close()
-        } catch (_: Throwable) {
-            // JVM / Robolectric environment fallback: write standard compliant multi-page PDF structure
-            writeMultiPageRawPdf(targetFile, images.size, pageWidth, pageHeight)
+        } catch (error: Throwable) {
+            // This fallback is only for Robolectric's host JVM, where Android PdfDocument's
+            // native graphics implementation is unavailable. Never hide real device failures.
+            if (Build.FINGERPRINT == "robolectric") {
+                writeMultiPageRawPdf(targetFile, images.size, pageWidth, pageHeight)
+            } else {
+                throw error
+            }
         }
 
         targetFile
+    }
+
+    internal fun calculateInSampleSize(width: Int, height: Int, maxDimension: Int): Int {
+        if (width <= 0 || height <= 0 || maxDimension <= 0) return 1
+        var sampleSize = 1
+        while (maxOf(width / (sampleSize * 2), height / (sampleSize * 2)) >= maxDimension) {
+            sampleSize *= 2
+        }
+        return sampleSize
     }
 
     private fun writeMultiPageRawPdf(targetFile: File, pageCount: Int, width: Int, height: Int) {
