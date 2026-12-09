@@ -648,3 +648,5 @@ class PdfTextEditEngine(context: Context) {
 }
 
 // Trigger CI for corrected PdfCraft patch after hunk context-count fix.
+
+// CI trigger: validate PdfCraft patch EOF newline.
