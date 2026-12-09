@@ -13,6 +13,7 @@ import com.tom_roush.pdfbox.cos.COSName
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.PDResources
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
 import kotlinx.coroutines.Dispatchers
@@ -325,6 +326,11 @@ class PdfSecureRedactionEngine(private val context: Context) {
         heightPoints: Float
     ) {
         require(widthPoints > 0f && heightPoints > 0f) { "Page dimensions must be positive." }
+        // The old page resource dictionary can still hold the original embedded fonts,
+        // images, and color spaces after its content stream is overwritten. Drop it before
+        // adding the single new raster image so redacted source objects are not retained.
+        page.resources = PDResources()
+        page.cosObject.removeItem(COSName.getPDFName("Thumb"))
         ByteArrayOutputStream().use { imageBytes ->
             check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, imageBytes)) {
                 "Unable to encode the redacted page image."
