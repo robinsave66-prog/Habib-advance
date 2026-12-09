@@ -234,7 +234,7 @@ object MultiImageToPdfEngine {
     internal fun calculateInSampleSize(width: Int, height: Int, maxDimension: Int): Int {
         if (width <= 0 || height <= 0 || maxDimension <= 0) return 1
         var sampleSize = 1
-        while (maxOf(width / (sampleSize * 2), height / (sampleSize * 2)) >= maxDimension) {
+        while (maxOf(width / sampleSize, height / sampleSize) > maxDimension && sampleSize <= (1 shl 29)) {
             sampleSize *= 2
         }
         return sampleSize
