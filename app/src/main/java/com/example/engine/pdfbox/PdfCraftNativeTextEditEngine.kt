@@ -647,3 +647,4 @@ class PdfTextEditEngine(context: Context) {
     }
 }
 
+// Trigger CI for the corrected PdfCraft patch.
