@@ -5,15 +5,24 @@ index 0000000..0000000 100644
 @@ -353,4 +353,6 @@
                             "rect": [r(u[0].min(v[0])), r(u[1].min(v[1])), r(u[0].max(v[0])), r(u[1].max(v[1]))],
                             "font": l.base_font,
-+                            "bold": l.bold,
-+                            "italic": l.italic,
++                           "bold": l.bold,
++                           "italic": l.italic,
                             "size": (l.size * 100.0).round() / 100.0,
                         })
 diff --git a/crates/edit/src/text_regions/styled.rs b/crates/edit/src/text_regions/styled.rs
 index 0000000..0000000 100644
 --- a/crates/edit/src/text_regions/styled.rs
 +++ b/crates/edit/src/text_regions/styled.rs
-@@ -59,2 +59,4 @@
+@@ -38,7 +38,11 @@
+-        if self.metrics.get(&source.font).is_some_and(|metrics| source_encodes(metrics, text)) {
++        if self.metrics.get(&source.font).is_some_and(|metrics| {
++            metrics.bold == source.bold
++                && metrics.italic == source.italic
++                && source_encodes(metrics, text)
++        }) {
+             return Ok(Some(source.font.clone()));
+         }
+@@ -59,2 +63,4 @@
                 pdfcraft_fonts::embedding::face_key(&metrics.base_font) == pdfcraft_fonts::embedding::face_key(&source.base_font)
 +                    && metrics.bold == source.bold
 +                    && metrics.italic == source.italic
