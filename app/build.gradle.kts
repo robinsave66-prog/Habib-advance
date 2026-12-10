@@ -65,11 +65,21 @@ abstract class PreparePdfCraftSource : DefaultTask() {
 
     val styledFile = File(dir, "crates/edit/src/text_regions/styled.rs")
     val styledSource = styledFile.readText()
-    val stylePredicate = Regex("(?m)^([ \\t]*)&& source_encodes\\(metrics, text\\)$")
-    check(stylePredicate.findAll(styledSource).count() == 1) {
-      "PdfCraft styled.rs style resolver insertion point changed; refusing an unsafe patch."
+    val directReuseOld = "if self.metrics.get(&source.font).is_some_and(|metrics| source_encodes(metrics, text)) {"
+    val directReuseNew = """if self.metrics.get(&source.font).is_some_and(|metrics| {
+            metrics.bold == source.bold
+                && metrics.italic == source.italic
+                && source_encodes(metrics, text)
+        }) {"""
+    check(styledSource.windowed(directReuseOld.length).count { it == directReuseOld } == 1) {
+      "PdfCraft styled.rs direct source-font reuse point changed; refusing an unsafe patch."
     }
-    val styledUpdated = stylePredicate.replace(styledSource) { match ->
+    val directReuseUpdated = styledSource.replace(directReuseOld, directReuseNew)
+    val stylePredicate = Regex("(?m)^([ \\t]*)&& source_encodes\\(metrics, text\\)$")
+    check(stylePredicate.findAll(directReuseUpdated).count() == 1) {
+      "PdfCraft styled.rs fallback face-matching insertion point changed; refusing an unsafe patch."
+    }
+    val styledUpdated = stylePredicate.replace(directReuseUpdated) { match ->
       val indent = match.groupValues[1]
       "${indent}&& metrics.bold == source.bold\n${indent}&& metrics.italic == source.italic\n${match.value}"
     }
