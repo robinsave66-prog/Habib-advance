@@ -1,3 +1,16 @@
+diff --git a/crates/edit/src/text_regions/styled.rs b/crates/edit/src/text_regions/styled.rs
+index 0000000..0000000 100644
+--- a/crates/edit/src/text_regions/styled.rs
++++ b/crates/edit/src/text_regions/styled.rs
+@@ -38,7 +38,11 @@
+-        if self.metrics.get(&source.font).is_some_and(|metrics| source_encodes(metrics, text)) {
++        if self.metrics.get(&source.font).is_some_and(|metrics| {
++            metrics.bold == source.bold
++                && metrics.italic == source.italic
++                && source_encodes(metrics, text)
++        }) {
+             return Ok(Some(source.font.clone()));
+         }
 diff --git a/crates/automation/src/dispatch.rs b/crates/automation/src/dispatch.rs
 index 0000000..0000000 100644
 --- a/crates/automation/src/dispatch.rs
