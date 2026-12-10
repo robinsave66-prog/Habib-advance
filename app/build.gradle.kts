@@ -65,16 +65,15 @@ abstract class PreparePdfCraftSource : DefaultTask() {
 
     val styledFile = File(dir, "crates/edit/src/text_regions/styled.rs")
     val styledSource = styledFile.readText()
-    val styledOld = """                pdfcraft_fonts::embedding::face_key(&metrics.base_font) == pdfcraft_fonts::embedding::face_key(&source.base_font)
-                    && source_encodes(metrics, text)"""
-    val styledNew = """                pdfcraft_fonts::embedding::face_key(&metrics.base_font) == pdfcraft_fonts::embedding::face_key(&source.base_font)
-                    && metrics.bold == source.bold
-                    && metrics.italic == source.italic
-                    && source_encodes(metrics, text)"""
-    check(styledSource.windowed(styledOld.length).count { it == styledOld } == 1) {
+    val stylePredicate = Regex("(?m)^([ \\t]*)&& source_encodes\\(metrics, text\\)$")
+    check(stylePredicate.findAll(styledSource).count() == 1) {
       "PdfCraft styled.rs style resolver insertion point changed; refusing an unsafe patch."
     }
-    styledFile.writeText(styledSource.replace(styledOld, styledNew))
+    val styledUpdated = stylePredicate.replace(styledSource) { match ->
+      val indent = match.groupValues[1]
+      "${indent}&& metrics.bold == source.bold\\n${indent}&& metrics.italic == source.italic\\n${match.value}"
+    }
+    styledFile.writeText(styledUpdated)
   }
 }
 
