@@ -71,7 +71,7 @@ abstract class PreparePdfCraftSource : DefaultTask() {
     }
     val styledUpdated = stylePredicate.replace(styledSource) { match ->
       val indent = match.groupValues[1]
-      "${indent}&& metrics.bold == source.bold\\n${indent}&& metrics.italic == source.italic\\n${match.value}"
+      "${indent}&& metrics.bold == source.bold\n${indent}&& metrics.italic == source.italic\n${match.value}"
     }
     styledFile.writeText(styledUpdated)
   }
