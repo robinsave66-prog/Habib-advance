@@ -13,11 +13,8 @@ diff --git a/crates/edit/src/text_regions/styled.rs b/crates/edit/src/text_regio
 index 0000000..0000000 100644
 --- a/crates/edit/src/text_regions/styled.rs
 +++ b/crates/edit/src/text_regions/styled.rs
-@@ -57,5 +57,7 @@ impl FontResolver<'_> {
-             self.metrics.get(name).is_some_and(|metrics| {
-                 pdfcraft_fonts::embedding::face_key(&metrics.base_font) == pdfcraft_fonts::embedding::face_key(&source.base_font)
+@@ -59,2 +59,4 @@
+                pdfcraft_fonts::embedding::face_key(&metrics.base_font) == pdfcraft_fonts::embedding::face_key(&source.base_font)
 +                    && metrics.bold == source.bold
 +                    && metrics.italic == source.italic
-                     && source_encodes(metrics, text)
-             })
-         };
+                    && source_encodes(metrics, text)
