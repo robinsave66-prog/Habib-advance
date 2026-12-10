@@ -46,7 +46,10 @@ abstract class PreparePdfCraftSource : DefaultTask() {
     // upstream file first so applying the local patch is deterministic.
     execOperations.exec {
       workingDir(dir)
-      commandLine("git", "restore", "--source=HEAD", "--worktree", "crates/automation/src/dispatch.rs")
+      commandLine(
+        "git", "restore", "--source=HEAD", "--worktree",
+        "crates/automation/src/dispatch.rs", "crates/edit/src/text_regions/styled.rs"
+      )
     }
     // Apply the pinned-source changes with exact, count-checked replacements.
     // This avoids fragile unified-diff offsets/whitespace across Git implementations.
@@ -65,11 +68,27 @@ abstract class PreparePdfCraftSource : DefaultTask() {
 
     val styledFile = File(dir, "crates/edit/src/text_regions/styled.rs")
     val styledSource = styledFile.readText()
-    val stylePredicate = Regex("(?m)^([ \\t]*)&& source_encodes\\(metrics, text\\)$")
-    check(stylePredicate.findAll(styledSource).count() == 1) {
-      "PdfCraft styled.rs style resolver insertion point changed; refusing an unsafe patch."
+    // The source resource may be a regular face even when the selected run is bold/italic.
+    // Do not accept it merely because it can encode the replacement characters.
+    val sourceFontPredicate = Regex(
+      "(?m)^([ \\t]*)if self\\.metrics\\.get\\(&source\\.font\\)\\.is_some_and\\(\\|metrics\\| source_encodes\\(metrics, text\\)\\) \\{$"
+    )
+    check(sourceFontPredicate.findAll(styledSource).count() == 1) {
+      "PdfCraft styled.rs source-font insertion point changed; refusing an unsafe patch."
     }
-    val styledUpdated = stylePredicate.replace(styledSource) { match ->
+    val sourceFontUpdated = sourceFontPredicate.replace(styledSource) { match ->
+      val indent = match.groupValues[1]
+      "${indent}if self.metrics.get(&source.font).is_some_and(|metrics| {\n" +
+        "${indent}    metrics.bold == source.bold\n" +
+        "${indent}        && metrics.italic == source.italic\n" +
+        "${indent}        && source_encodes(metrics, text)\n" +
+        "${indent}}) {"
+    }
+    val stylePredicate = Regex("(?m)^([ \\t]*)&& source_encodes\\(metrics, text\\)$")
+    check(stylePredicate.findAll(sourceFontUpdated).count() == 1) {
+      "PdfCraft styled.rs face-matching insertion point changed; refusing an unsafe patch."
+    }
+    val styledUpdated = stylePredicate.replace(sourceFontUpdated) { match ->
       val indent = match.groupValues[1]
       "${indent}&& metrics.bold == source.bold\n${indent}&& metrics.italic == source.italic\n${match.value}"
     }
