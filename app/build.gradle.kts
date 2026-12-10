@@ -46,7 +46,7 @@ abstract class PreparePdfCraftSource : DefaultTask() {
     // upstream file first so applying the local patch is deterministic.
     execOperations.exec {
       workingDir(dir)
-      commandLine("git", "restore", "--source=HEAD", "--worktree", "crates/automation/src/dispatch.rs")
+      commandLine("git", "restore", "--source=HEAD", "--worktree", "crates/automation/src/dispatch.rs", "crates/edit/src/text_regions/styled.rs")
     }
     // Apply the pinned-source changes with exact, count-checked replacements.
     // This avoids fragile unified-diff offsets/whitespace across Git implementations.
@@ -65,25 +65,18 @@ abstract class PreparePdfCraftSource : DefaultTask() {
 
     val styledFile = File(dir, "crates/edit/src/text_regions/styled.rs")
     val styledSource = styledFile.readText()
-    val stylePredicate = Regex("(?m)^([ \\t]*)&& source_encodes\\(metrics, text\\)$")
-    check(stylePredicate.findAll(styledSource).count() == 1) {
-      "PdfCraft styled.rs fallback face-matching insertion point changed; refusing an unsafe patch."
-    }
-    val fallbackStyleUpdated = stylePredicate.replace(styledSource) { match ->
-      val indent = match.groupValues[1]
-      "${indent}&& metrics.bold == source.bold\n${indent}&& metrics.italic == source.italic\n${match.value}"
-    }
-
+    // The pinned revision's fallback face search already checks family, bold,
+    // italic, and encodability. Do not rewrite that existing predicate.
     val directReuseOld = "if self.metrics.get(&source.font).is_some_and(|metrics| source_encodes(metrics, text)) {"
     val directReuseNew = """if self.metrics.get(&source.font).is_some_and(|metrics| {
             metrics.bold == source.bold
                 && metrics.italic == source.italic
                 && source_encodes(metrics, text)
         }) {"""
-    check(fallbackStyleUpdated.windowed(directReuseOld.length).count { it == directReuseOld } == 1) {
+    check(styledSource.windowed(directReuseOld.length).count { it == directReuseOld } == 1) {
       "PdfCraft styled.rs direct source-font reuse point changed; refusing an unsafe patch."
     }
-    val styledUpdated = fallbackStyleUpdated.replace(directReuseOld, directReuseNew)
+    val styledUpdated = styledSource.replace(directReuseOld, directReuseNew)
     styledFile.writeText(styledUpdated)
   }
 }
