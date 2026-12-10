@@ -1067,7 +1067,7 @@ class PdfCraftNativeTextEditEngineInstrumentedTest {
         val target = before.first { it.unicode == "o" }
         val suffix = before.first { it.unicode == "E" }
         val savedPrefix = after.first { it.unicode == "S" }
-        val inserted = after.first { it.unicode == "a" && it.x > savedPrefix.x }
+        val inserted = after.first { it.unicode == "a" && it.x >= target.x - 0.5f && it.x < savedSuffix.x }
         val savedSuffix = after.first { it.unicode == "E" }
         assertEquals("Prefix must retain regular font", prefix.fontName, savedPrefix.fontName)
         assertEquals("Replacement must inherit the selected bold run", target.fontName, inserted.fontName)
