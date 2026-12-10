@@ -1,3 +1,4 @@
+# Preserve the selected source run's weight and slant on every font-resource reuse path.
 diff --git a/crates/edit/src/text_regions/styled.rs b/crates/edit/src/text_regions/styled.rs
 index 0000000..0000000 100644
 --- a/crates/edit/src/text_regions/styled.rs
