@@ -84,15 +84,10 @@ abstract class PreparePdfCraftSource : DefaultTask() {
         "${indent}        && source_encodes(metrics, text)\n" +
         "${indent}}) {"
     }
-    val stylePredicate = Regex("(?m)^([ \\t]*)&& source_encodes\\(metrics, text\\)$")
-    check(stylePredicate.findAll(sourceFontUpdated).count() == 1) {
-      "PdfCraft styled.rs face-matching insertion point changed; refusing an unsafe patch."
-    }
-    val styledUpdated = stylePredicate.replace(sourceFontUpdated) { match ->
-      val indent = match.groupValues[1]
-      "${indent}&& metrics.bold == source.bold\n${indent}&& metrics.italic == source.italic\n${match.value}"
-    }
-    styledFile.writeText(styledUpdated)
+    // The fallback face search in the pinned PdfCraft revision already checks
+    // base family, bold, italic, and character encodability. Only the direct
+    // source-resource reuse path needed the additional style guard.
+    styledFile.writeText(sourceFontUpdated)
   }
 }
 
