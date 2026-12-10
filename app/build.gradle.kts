@@ -46,12 +46,38 @@ abstract class PreparePdfCraftSource : DefaultTask() {
     // upstream file first so applying the local patch is deterministic.
     execOperations.exec {
       workingDir(dir)
-      commandLine("git", "restore", "--source=HEAD", "--worktree", "crates/automation/src/dispatch.rs")
+      commandLine("git", "restore", "--source=HEAD", "--worktree", "crates/automation/src/dispatch.rs", "crates/edit/src/text_regions/styled.rs")
     }
-    execOperations.exec {
-      workingDir(dir)
-      commandLine("git", "apply", sourcePatch.get().asFile.absolutePath)
+    // Apply the pinned-source changes with exact, count-checked replacements.
+    // This avoids fragile unified-diff offsets/whitespace across Git implementations.
+    val dispatchFile = File(dir, "crates/automation/src/dispatch.rs")
+    val dispatchSource = dispatchFile.readText()
+    val dispatchOld = """                            "font": l.base_font,
+                            "size": (l.size * 100.0).round() / 100.0,"""
+    val dispatchNew = """                            "font": l.base_font,
+                            "bold": l.bold,
+                            "italic": l.italic,
+                            "size": (l.size * 100.0).round() / 100.0,"""
+    check(dispatchSource.windowed(dispatchOld.length).count { it == dispatchOld } == 1) {
+      "PdfCraft dispatch.rs style insertion point changed; refusing an unsafe patch."
     }
+    dispatchFile.writeText(dispatchSource.replace(dispatchOld, dispatchNew))
+
+    val styledFile = File(dir, "crates/edit/src/text_regions/styled.rs")
+    val styledSource = styledFile.readText()
+    // The pinned revision's fallback face search already checks family, bold,
+    // italic, and encodability. Do not rewrite that existing predicate.
+    val directReuseOld = "if self.metrics.get(&source.font).is_some_and(|metrics| source_encodes(metrics, text)) {"
+    val directReuseNew = """if self.metrics.get(&source.font).is_some_and(|metrics| {
+            metrics.bold == source.bold
+                && metrics.italic == source.italic
+                && source_encodes(metrics, text)
+        }) {"""
+    check(styledSource.windowed(directReuseOld.length).count { it == directReuseOld } == 1) {
+      "PdfCraft styled.rs direct source-font reuse point changed; refusing an unsafe patch."
+    }
+    val styledUpdated = styledSource.replace(directReuseOld, directReuseNew)
+    styledFile.writeText(styledUpdated)
   }
 }
 
@@ -98,7 +124,6 @@ abstract class PdfCraftUniffiBindgen : DefaultTask() {
     }
   }
 }
-
 
 android {
   namespace = "com.example"
@@ -217,8 +242,7 @@ dependencies {
 
   // Uncomment ALL FOUR of the following dependencies together to use Firebase Auth and Google
   // Sign-In via Credential Manager:
-  // implementation(libs.firebase.auth)
-  // implementation(libs.androidx.credentials)
+  // implementation(libs.firebase.auth)  // implementation(libs.androidx.credentials)
   // implementation(libs.androidx.credentials.play.services)
   // implementation(libs.googleid)
   implementation(libs.firebase.appcheck.recaptcha)

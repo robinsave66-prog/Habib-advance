@@ -1037,6 +1037,45 @@ class PdfCraftNativeTextEditEngineInstrumentedTest {
         )
     }
 
+    @Test
+    fun preservesSelectedRunStyleInsideMixedFontParagraphOnCurrentMain() = runBlocking {
+        val source = File(context.cacheDir, "pdfcraft-mixed-font-current-main-${System.nanoTime()}.pdf")
+        PDDocument().use { document ->
+            val page = PDPage(PDRectangle(520f, 600f))
+            document.addPage(page)
+            PDPageContentStream(document, page).use { stream ->
+                stream.beginText()
+                stream.newLineAtOffset(52f, 520f)
+                stream.setFont(PDType1Font.HELVETICA, 14f)
+                stream.showText("Start ")
+                stream.setFont(PDType1Font.HELVETICA_BOLD, 14f)
+                stream.showText("original phrase")
+                stream.setFont(PDType1Font.HELVETICA_OBLIQUE, 14f)
+                stream.showText(" End")
+                stream.endText()
+            }
+            document.save(source)
+        }
+        val before = readGlyphs(source)
+        val output = engine.replaceText(
+            sourceUri = Uri.fromFile(source), pageIndex = 0,
+            oldText = "original phrase", newText = "a longer replacement phrase",
+            outputFileName = "pdfcraft-mixed-font-current-main-test.pdf"
+        )
+        val after = readGlyphs(output)
+        val prefix = before.first { it.unicode == "S" }
+        val target = before.first { it.unicode == "o" }
+        val suffix = before.first { it.unicode == "E" }
+        val savedPrefix = after.first { it.unicode == "S" }
+        val savedSuffix = after.first { it.unicode == "E" }
+        val inserted = after.first { it.unicode == "a" && it.x >= target.x - 0.5f && it.x < savedSuffix.x }
+        assertEquals("Prefix must retain regular font", prefix.fontName, savedPrefix.fontName)
+        assertEquals("Replacement must inherit the selected bold run", target.fontName, inserted.fontName)
+        assertEquals("Suffix must retain italic font", suffix.fontName, savedSuffix.fontName)
+        assertEquals(target.fontSize, inserted.fontSize, 0.01f)
+        assertEquals(suffix.fontSize, savedSuffix.fontSize, 0.01f)
+    }
+
     private fun countRedTextPixels(file: File): Int {
         val descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
         descriptor.use { pfd ->

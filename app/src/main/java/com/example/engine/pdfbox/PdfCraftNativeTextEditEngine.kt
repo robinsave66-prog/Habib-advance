@@ -183,6 +183,7 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
                 documentId = documentId,
                 pageNumber = pageNumber
             )
+            android.util.Log.d("PdfFontMatch", "selectedRunStyleRanges=$ranges")
             // Preview and Apply receive the same explicit style range. This matters when the
             // selected run starts after a space owned by a differently styled preceding run.
             execute(
@@ -437,6 +438,11 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
                 val resources = document.getPage(pageIndex).resources ?: return@use null
                 resources.fontNames.firstNotNullOfOrNull { resourceName ->
                     val font = runCatching { resources.getFont(resourceName) }.getOrNull() ?: return@firstNotNullOfOrNull null
+                    // Only embedded PDF programs are safe to reuse as font_resource.
+                    // Base-14 Helvetica/Times/Courier resources are not embedded programs;
+                    // PdfCraft may resolve their resource key to a regular face and discard
+                    // the selected run's bold/italic flags. Use the explicit face mapping below.
+                    if (!font.isEmbedded) return@firstNotNullOfOrNull null
                     val face = safePdfFontName { font.name }
                     resourceName.name.takeIf { normalizeFontIdentity(face) == wanted }
                 }
@@ -641,3 +647,5 @@ class PdfTextEditEngine(context: Context) {
         }
     }
 }
+
+
