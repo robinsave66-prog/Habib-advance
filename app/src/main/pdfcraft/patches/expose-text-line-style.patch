@@ -22,8 +22,3 @@ index 0000000..0000000 100644
 +        }) {
              return Ok(Some(source.font.clone()));
          }
-@@ -59,2 +63,4 @@
-                pdfcraft_fonts::embedding::face_key(&metrics.base_font) == pdfcraft_fonts::embedding::face_key(&source.base_font)
-+                    && metrics.bold == source.bold
-+                    && metrics.italic == source.italic
-                    && source_encodes(metrics, text)
