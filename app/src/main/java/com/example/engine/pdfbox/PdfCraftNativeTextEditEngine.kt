@@ -183,6 +183,7 @@ class PdfCraftNativeTextEditEngine(private val context: Context) {
                 documentId = documentId,
                 pageNumber = pageNumber
             )
+            android.util.Log.d("PdfFontMatch", "selectedRunStyleRanges=$ranges")
             // Preview and Apply receive the same explicit style range. This matters when the
             // selected run starts after a space owned by a differently styled preceding run.
             execute(
