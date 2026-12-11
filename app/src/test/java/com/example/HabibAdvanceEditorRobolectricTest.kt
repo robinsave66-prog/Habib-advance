@@ -30,6 +30,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -341,34 +342,42 @@ class HabibAdvanceEditorRobolectricTest {
         assertEquals("Editor", range[1].text)
     }
 
+    // Rendering a document with android.graphics.pdf.PdfDocument requires the
+    // Android runtime: Robolectric has no faithful PdfDocument shadow, and the
+    // engine intentionally surfaces export failures instead of silently
+    // writing a fallback PDF. The happy path is covered on a real runtime by
+    // DocumentCreatorEngineInstrumentedTest. These unit tests cover the
+    // validation that runs before PdfDocument is created.
     @Test
-    fun testCompileSinglePageDocumentGeneratesValidFile() = runBlocking {
-        val pageElements = mapOf(
-            0 to listOf<EditorElement>(
-                TextElement(
-                    pageIndex = 0,
-                    x = 40f,
-                    y = 80f,
-                    width = 200f,
-                    height = 40f,
-                    text = "Single Page Content",
-                    fontSizePt = 16f
+    fun testCompileDocumentRejectsInvalidPageCount() {
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking {
+                com.example.feature.documentcreator.DocumentCreatorEngine.compileMultiPageDocument(
+                    context = context,
+                    pageCount = 0,
+                    pageWidthPt = 595,
+                    pageHeightPt = 842,
+                    elementsByPage = emptyMap(),
+                    outputFileName = "Invalid_Page_Count.pdf"
                 )
-            )
-        )
+            }
+        }
+    }
 
-        val compiledFile = com.example.feature.documentcreator.DocumentCreatorEngine.compileMultiPageDocument(
-            context = context,
-            pageCount = 1,
-            pageWidthPt = 595,
-            pageHeightPt = 842,
-            elementsByPage = pageElements,
-            outputFileName = "Test_Single_Page_Document.pdf"
-        )
-
-        assertNotNull(compiledFile)
-        assertTrue(compiledFile.exists())
-        assertTrue(compiledFile.length() > 0)
+    @Test
+    fun testCompileDocumentRejectsInvalidPageDimensions() {
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking {
+                com.example.feature.documentcreator.DocumentCreatorEngine.compileMultiPageDocument(
+                    context = context,
+                    pageCount = 1,
+                    pageWidthPt = 0,
+                    pageHeightPt = 842,
+                    elementsByPage = emptyMap(),
+                    outputFileName = "Invalid_Page_Dimensions.pdf"
+                )
+            }
+        }
     }
 
     // --- Phase 3: Critical Bug Fixes & Document Workflow Tests ---
