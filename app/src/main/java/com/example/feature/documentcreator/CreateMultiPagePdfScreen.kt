@@ -15,7 +15,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -76,10 +75,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.toMutableStateList
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -94,6 +94,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontStyle
@@ -115,6 +117,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 enum class PageStandardSize(val label: String, val widthPt: Int, val heightPt: Int) {
     A4("A4", 595, 842),
@@ -160,7 +163,7 @@ fun CreateMultiPagePdfScreen(
     // Per-page vector elements map
     val pageElementsMap = remember {
         mutableStateMapOf<Int, MutableList<EditorElement>>().apply {
-            put(0, mutableListOf())
+            put(0, mutableStateListOf())
         }
     }
 
@@ -168,7 +171,6 @@ fun CreateMultiPagePdfScreen(
     val imagePreviewCache = remember { mutableStateMapOf<String, Bitmap>() }
 
     var selectedElementId by remember { mutableStateOf<String?>(null) }
-    val selectedElementIdState = rememberUpdatedState(selectedElementId)
 
     // Canvas Zoom & Pan
     var zoomScale by remember { mutableFloatStateOf(1.0f) }
@@ -202,7 +204,7 @@ fun CreateMultiPagePdfScreen(
                 if (bitmap != null) {
                     val elemId = UUID.randomUUID().toString()
                     imagePreviewCache[elemId] = bitmap
-                    val pageElements = pageElementsMap.getOrPut(currentPageIndex) { mutableListOf() }
+                    val pageElements = pageElementsMap.getOrPut(currentPageIndex) { mutableStateListOf() }
                     val imageElem = ImageElement(
                         id = elemId,
                         pageIndex = currentPageIndex,
@@ -214,6 +216,8 @@ fun CreateMultiPagePdfScreen(
                     )
                     pageElements.add(imageElem)
                     selectedElementId = imageElem.id
+                } else {
+                    Toast.makeText(context, "The selected image could not be opened. Please choose another image.", Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -333,11 +337,11 @@ fun CreateMultiPagePdfScreen(
                                 onClick = {
                                     val currentElements = pageElementsMap[currentPageIndex]?.map { it } ?: emptyList()
                                     for (i in totalPages downTo currentPageIndex + 2) {
-                                        pageElementsMap[i] = pageElementsMap[i - 1] ?: mutableListOf()
+                                        pageElementsMap[i] = pageElementsMap[i - 1] ?: mutableStateListOf()
                                     }
                                     totalPages++
                                     currentPageIndex++
-                                    pageElementsMap[currentPageIndex] = currentElements.toMutableList()
+                                    pageElementsMap[currentPageIndex] = currentElements.toMutableStateList()
                                     Toast.makeText(context, "Page duplicated", Toast.LENGTH_SHORT).show()
                                 },
                                 modifier = Modifier.testTag("duplicate_page_button")
@@ -350,7 +354,7 @@ fun CreateMultiPagePdfScreen(
                                 onClick = {
                                     if (totalPages > 1) {
                                         for (i in currentPageIndex until totalPages - 1) {
-                                            pageElementsMap[i] = pageElementsMap[i + 1] ?: mutableListOf()
+                                            pageElementsMap[i] = pageElementsMap[i + 1] ?: mutableStateListOf()
                                         }
                                         pageElementsMap.remove(totalPages - 1)
                                         totalPages--
@@ -371,7 +375,7 @@ fun CreateMultiPagePdfScreen(
                                 onClick = {
                                     totalPages++
                                     currentPageIndex = totalPages - 1
-                                    pageElementsMap[currentPageIndex] = mutableListOf()
+                                    pageElementsMap[currentPageIndex] = mutableStateListOf()
                                     Toast.makeText(context, "Added Page $totalPages", Toast.LENGTH_SHORT).show()
                                 },
                                 shape = RoundedCornerShape(18.dp),
@@ -469,16 +473,33 @@ fun CreateMultiPagePdfScreen(
                 .padding(innerPadding)
                 .background(Color(0xFFE2E8F0))
                 .pointerInput(Unit) {
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        // Keep pinch-to-zoom available, but a one-finger gesture must
-                        // belong to a selected text/image element, not the page canvas.
-                        if (zoom != 1f) {
-                            zoomScale = (zoomScale * zoom).coerceIn(0.8f, 3.5f)
-                        }
-                        if (selectedElementIdState.value == null) {
-                            val maxPan = 450f * zoomScale
-                            panOffsetX = (panOffsetX + pan.x).coerceIn(-maxPan, maxPan)
-                            panOffsetY = (panOffsetY + pan.y).coerceIn(-maxPan, maxPan)
+                    // Only a two-finger gesture belongs to the page canvas. Do not let
+                    // the parent consume one-finger movement: child text/image elements
+                    // must receive it for drag and resize operations.
+                    awaitEachGesture {
+                        var event = awaitPointerEvent()
+                        while (event.changes.any { it.pressed }) {
+                            val pressed = event.changes.filter { it.pressed }
+                            if (pressed.size >= 2) {
+                                val first = pressed[0]
+                                val second = pressed[1]
+                                val previousDx = first.previousPosition.x - second.previousPosition.x
+                                val previousDy = first.previousPosition.y - second.previousPosition.y
+                                val currentDx = first.position.x - second.position.x
+                                val currentDy = first.position.y - second.position.y
+                                val previousDistance = sqrt(previousDx * previousDx + previousDy * previousDy)
+                                val currentDistance = sqrt(currentDx * currentDx + currentDy * currentDy)
+                                if (previousDistance > 0f && currentDistance.isFinite()) {
+                                    val zoom = currentDistance / previousDistance
+                                    if (zoom.isFinite() && zoom > 0f) {
+                                        zoomScale = (zoomScale * zoom).coerceIn(0.8f, 3.5f)
+                                    }
+                                }
+                                pressed.forEach { change ->
+                                    if (change.positionChanged()) change.consume()
+                                }
+                            }
+                            event = awaitPointerEvent()
                         }
                     }
                 }
@@ -872,7 +893,7 @@ fun CreateMultiPagePdfScreen(
                 Button(
                     onClick = {
                         if (newTextValue.isNotBlank()) {
-                            val pageElements = pageElementsMap.getOrPut(currentPageIndex) { mutableListOf() }
+                            val pageElements = pageElementsMap.getOrPut(currentPageIndex) { mutableStateListOf() }
                             val elem = TextElement(
                                 id = UUID.randomUUID().toString(),
                                 pageIndex = currentPageIndex,
@@ -914,7 +935,7 @@ fun CreateMultiPagePdfScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(
                         onClick = {
-                            val pageElements = pageElementsMap.getOrPut(currentPageIndex) { mutableListOf() }
+                            val pageElements = pageElementsMap.getOrPut(currentPageIndex) { mutableStateListOf() }
                             val elem = ShapeElement(
                                 id = UUID.randomUUID().toString(),
                                 pageIndex = currentPageIndex,
@@ -940,7 +961,7 @@ fun CreateMultiPagePdfScreen(
 
                     Button(
                         onClick = {
-                            val pageElements = pageElementsMap.getOrPut(currentPageIndex) { mutableListOf() }
+                            val pageElements = pageElementsMap.getOrPut(currentPageIndex) { mutableStateListOf() }
                             val elem = ShapeElement(
                                 id = UUID.randomUUID().toString(),
                                 pageIndex = currentPageIndex,
@@ -966,7 +987,7 @@ fun CreateMultiPagePdfScreen(
 
                     Button(
                         onClick = {
-                            val pageElements = pageElementsMap.getOrPut(currentPageIndex) { mutableListOf() }
+                            val pageElements = pageElementsMap.getOrPut(currentPageIndex) { mutableStateListOf() }
                             val elem = ShapeElement(
                                 id = UUID.randomUUID().toString(),
                                 pageIndex = currentPageIndex,
@@ -1067,7 +1088,7 @@ fun CreateMultiPagePdfScreen(
                     onClick = {
                         if (sigStrokes.isNotEmpty()) {
                             val flattenedPoints = sigStrokes.flatMap { list -> list.map { pt -> Pair(pt.x, pt.y) } }
-                            val pageElements = pageElementsMap.getOrPut(currentPageIndex) { mutableListOf() }
+                            val pageElements = pageElementsMap.getOrPut(currentPageIndex) { mutableStateListOf() }
                             val elem = SignatureElement(
                                 id = UUID.randomUUID().toString(),
                                 pageIndex = currentPageIndex,
@@ -1176,7 +1197,7 @@ fun CreateMultiPagePdfScreen(
                 totalPages = 1
                 currentPageIndex = 0
                 pageElementsMap.clear()
-                pageElementsMap[0] = mutableListOf()
+                pageElementsMap[0] = mutableStateListOf()
             },
             anotherActionLabel = "Create Another"
         )
@@ -1184,11 +1205,15 @@ fun CreateMultiPagePdfScreen(
 }
 
 private suspend fun loadBitmapFromUri(context: Context, uri: Uri): Bitmap? = withContext(Dispatchers.IO) {
-    try {
-        context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream)
+    runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            ?: return@runCatching null
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = DocumentCreatorEngine.calculateInSampleSize(bounds.outWidth, bounds.outHeight, 2048)
+            inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-    } catch (_: Exception) {
-        null
-    }
+        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+    }.getOrNull()
 }
