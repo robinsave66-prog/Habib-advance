@@ -327,6 +327,46 @@ class PdfBoxDocumentEngineTest {
     }
 
     @Test
+    fun importedKeptPageRetainsExtractableTextBeforeAndAfterSave() {
+        val input = File(context.cacheDir, "resource-copy-diagnostic-input.pdf")
+        val output = File(context.cacheDir, "resource-copy-diagnostic-output.pdf")
+        val expectedText = "RESOURCE COPY DIAGNOSTIC"
+        PDDocument().use { sourceDocument ->
+            val page = PDPage(PDRectangle(300f, 400f))
+            sourceDocument.addPage(page)
+            PDPageContentStream(sourceDocument, page).use { stream ->
+                stream.beginText()
+                stream.setFont(PDType1Font.HELVETICA, 14f)
+                stream.newLineAtOffset(30f, 350f)
+                stream.showText(expectedText)
+                stream.endText()
+            }
+            sourceDocument.save(input)
+        }
+
+        PDDocument.load(input).use { sourceDocument ->
+            val sourceText = PDFTextStripper().getText(sourceDocument)
+            assertTrue("Source fixture must contain text; extracted: $sourceText", sourceText.contains(expectedText))
+            PDDocument().use { destination ->
+                val imported = PdfFreshDocumentCopy.importKeptPage(
+                    destination, sourceDocument.getPage(0), preserveAnnotations = false
+                )
+                assertTrue("Imported page must have resources", imported.resources != null)
+                val beforeSaveText = PDFTextStripper().getText(destination)
+                assertTrue("Text missing before destination save; extracted: $beforeSaveText", beforeSaveText.contains(expectedText))
+                destination.save(output)
+            }
+        }
+
+        PDDocument.load(output).use { savedDocument ->
+            val afterSaveText = PDFTextStripper().getText(savedDocument)
+            assertTrue("Text missing after destination save; extracted: $afterSaveText", afterSaveText.contains(expectedText))
+        }
+        input.delete()
+        output.delete()
+    }
+
+    @Test
     fun deletePagesDoesNotLeaveDeletedContentRecoverableInOutputBytes() = runBlocking {
         val secret = "ZQXDELETEDSECRET98765"
         val secretSource = File(context.cacheDir, "delete-secret-source.pdf")
