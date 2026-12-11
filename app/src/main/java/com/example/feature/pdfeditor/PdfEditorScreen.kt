@@ -1015,15 +1015,29 @@ fun PdfEditorScreen(
                                                 viewModel.selectElement(elem.id)
                                                 viewModel.clearWordSelection()
                                             },
+                                            // Accumulate each drag delta against the
+                                            // element's current ViewModel state, looked
+                                            // up by id (mirroring CreateMultiPagePdfScreen).
+                                            // The `elem` captured here goes stale as soon
+                                            // as the element moves, because the child's
+                                            // pointerInput keys do not change mid-drag.
                                             onMove = { deltaXPt, deltaYPt ->
+                                                val current = viewModel.elements.value[elem.pageIndex]
+                                                    ?.find { it.id == elem.id } ?: elem
                                                 viewModel.updateElementPosition(
                                                     elem.id,
-                                                    elem.x + deltaXPt,
-                                                    elem.y + deltaYPt
+                                                    current.x + deltaXPt,
+                                                    current.y + deltaYPt
                                                 )
                                             },
-                                            onResize = { newWPt, newHPt ->
-                                                viewModel.updateElementSize(elem.id, newWPt, newHPt)
+                                            onResize = { deltaWPt, deltaHPt ->
+                                                val current = viewModel.elements.value[elem.pageIndex]
+                                                    ?.find { it.id == elem.id } ?: elem
+                                                viewModel.updateElementSize(
+                                                    elem.id,
+                                                    current.width + deltaWPt,
+                                                    current.height + deltaHPt
+                                                )
                                             },
                                             onRotate = { degrees ->
                                                 viewModel.updateElementRotation(elem.id, degrees)
@@ -1776,6 +1790,8 @@ private fun EditorElementView(
     isSelected: Boolean,
     pxPerPt: Float,
     onSelect: () -> Unit,
+    // Both callbacks report per-event deltas in points, never absolute
+    // positions/sizes derived from the (possibly stale) captured element.
     onMove: (Float, Float) -> Unit,
     onResize: (Float, Float) -> Unit,
     onRotate: (Float) -> Unit,
@@ -1806,7 +1822,7 @@ private fun EditorElementView(
                     )
                 }
             }
-            .pointerInput(element.id, isInteractionDisabled) {
+            .pointerInput(element.id, isInteractionDisabled, pxPerPt) {
                 if (!isInteractionDisabled) {
                     detectDragGestures(
                         onDragStart = {
@@ -1937,16 +1953,17 @@ private fun EditorElementView(
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.primary)
                     .border(2.dp, Color.White, CircleShape)
-                    .pointerInput(element.id) {
+                    .pointerInput(element.id, pxPerPt) {
                         detectDragGestures(
                             onDragStart = { onInteractionActiveChange(true) },
                             onDragEnd = { onInteractionActiveChange(false) },
                             onDragCancel = { onInteractionActiveChange(false) },
                             onDrag = { change, dragAmount ->
                                 change.consume()
-                                val newWPt = element.width + (dragAmount.x / pxPerPt)
-                                val newHPt = element.height + (dragAmount.y / pxPerPt)
-                                onResize(newWPt, newHPt)
+                                // Report deltas only: `element` captured by this
+                                // pointerInput is stale once resizing starts, so
+                                // the parent adds the delta to current state.
+                                onResize(dragAmount.x / pxPerPt, dragAmount.y / pxPerPt)
                             }
                         )
                     }

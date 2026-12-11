@@ -55,45 +55,65 @@ class PdfSecureRedactionEngine(private val context: Context) {
                 "A selected redaction area refers to a page that does not exist."
             }
 
-            PDDocument.load(source).use { outputDocument ->
-                stripInteractiveAndPrivateDocumentData(outputDocument)
-                for (pageIndex in redactionsByPage.keys.sorted()) {
-                    val page = renderer.openPage(pageIndex)
-                    var bitmap: Bitmap? = null
-                    try {
-                        val scale = TARGET_DPI / POINTS_PER_INCH
-                        val width = (page.width * scale).roundToInt().coerceAtLeast(1)
-                        val height = (page.height * scale).roundToInt().coerceAtLeast(1)
-                        require(width.toLong() * height.toLong() <= MAX_BITMAP_PIXELS) {
-                            "Page ${pageIndex + 1} is too large to redact safely at 300 DPI."
-                        }
-                        bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                        bitmap.eraseColor(Color.WHITE)
-                        val matrix = Matrix().apply {
-                            setScale(width.toFloat() / page.width, height.toFloat() / page.height)
-                        }
-                        page.render(bitmap, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
-                        val boxes = redactionsByPage[pageIndex].orEmpty()
-                        if (boxes.isNotEmpty()) {
-                            if (fillColor == null) {
-                                reconstructBackgroundAroundText(bitmap, boxes, page.width.toFloat(), page.height.toFloat())
-                            } else {
-                                applyRedactionRectangles(bitmap, boxes, page.width.toFloat(), page.height.toFloat(), fillColor = fillColor)
-                            }
-                        }
-                        replacePageWithRasterizedImage(
-                            document = outputDocument,
-                            page = outputDocument.getPage(pageIndex),
-                            bitmap = bitmap,
-                            widthPoints = page.width.toFloat(),
-                            heightPoints = page.height.toFloat()
-                        )
-                    } finally {
-                        bitmap?.recycle()
-                        page.close()
-                    }
+            // Build the output as a brand-new document: redacted pages become fresh
+            // raster pages and untouched pages are imported without annotations or
+            // private page entries. Saving the loaded source document would keep
+            // redacted content reachable through catalog/annotation references even
+            // after stripping keys. See PdfFreshDocumentCopy.
+            PDDocument.load(source).use { sourceDocument ->
+                require(sourceDocument.numberOfPages == renderer.pageCount) {
+                    "The source PDF page count could not be verified for redaction."
                 }
-                outputDocument.save(output)
+                PDDocument().use { outputDocument ->
+                    for (pageIndex in 0 until sourceDocument.numberOfPages) {
+                        if (pageIndex !in redactionsByPage) {
+                            PdfFreshDocumentCopy.importKeptPage(
+                                outputDocument,
+                                sourceDocument.getPage(pageIndex),
+                                preserveAnnotations = false
+                            )
+                            continue
+                        }
+                        val page = renderer.openPage(pageIndex)
+                        var bitmap: Bitmap? = null
+                        try {
+                            val scale = TARGET_DPI / POINTS_PER_INCH
+                            val width = (page.width * scale).roundToInt().coerceAtLeast(1)
+                            val height = (page.height * scale).roundToInt().coerceAtLeast(1)
+                            require(width.toLong() * height.toLong() <= MAX_BITMAP_PIXELS) {
+                                "Page ${pageIndex + 1} is too large to redact safely at 300 DPI."
+                            }
+                            bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                            bitmap.eraseColor(Color.WHITE)
+                            val matrix = Matrix().apply {
+                                setScale(width.toFloat() / page.width, height.toFloat() / page.height)
+                            }
+                            page.render(bitmap, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+                            val boxes = redactionsByPage[pageIndex].orEmpty()
+                            if (boxes.isNotEmpty()) {
+                                if (fillColor == null) {
+                                    reconstructBackgroundAroundText(bitmap, boxes, page.width.toFloat(), page.height.toFloat())
+                                } else {
+                                    applyRedactionRectangles(bitmap, boxes, page.width.toFloat(), page.height.toFloat(), fillColor = fillColor)
+                                }
+                            }
+                            appendRasterizedReplacementPage(
+                                document = outputDocument,
+                                sourcePage = sourceDocument.getPage(pageIndex),
+                                bitmap = bitmap,
+                                widthPoints = page.width.toFloat(),
+                                heightPoints = page.height.toFloat()
+                            )
+                        } finally {
+                            bitmap?.recycle()
+                            page.close()
+                        }
+                    }
+                    // Defence in depth: the fresh document has no catalog private data,
+                    // but strip again so a future import change cannot reintroduce it.
+                    stripInteractiveAndPrivateDocumentData(outputDocument)
+                    outputDocument.save(output)
+                }
             }
             require(output.isFile && output.length() > 0L) { "The redacted PDF could not be saved." }
             output
@@ -315,8 +335,52 @@ class PdfSecureRedactionEngine(private val context: Context) {
     }
 
     /**
-     * Replaces only the selected page's content stream. Keeping the source PDDocument means
-     * every unselected page retains its searchable text, vector artwork and original resolution.
+     * Appends a fresh raster-only page to [document] (the new output document),
+     * preserving the source page's media/crop boxes and rotation. Nothing from the
+     * source page dictionary besides box geometry and user unit is carried over, so
+     * its content, resources, annotations and thumbnail cannot reach the output.
+     */
+    private fun appendRasterizedReplacementPage(
+        document: PDDocument,
+        sourcePage: PDPage,
+        bitmap: Bitmap,
+        widthPoints: Float,
+        heightPoints: Float
+    ) {
+        require(widthPoints > 0f && heightPoints > 0f) { "Page dimensions must be positive." }
+        val mediaBox = sourcePage.mediaBox
+        val page = PDPage(
+            PDRectangle(mediaBox.lowerLeftX, mediaBox.lowerLeftY, mediaBox.width, mediaBox.height)
+        )
+        val cropBox = sourcePage.cropBox
+        page.cropBox = PDRectangle(
+            cropBox.lowerLeftX, cropBox.lowerLeftY, cropBox.width, cropBox.height
+        )
+        page.rotation = sourcePage.rotation
+        listOf("BleedBox", "TrimBox", "ArtBox", "UserUnit").forEach { key ->
+            sourcePage.cosObject.getItem(COSName.getPDFName(key))?.let { value ->
+                page.cosObject.setItem(COSName.getPDFName(key), value)
+            }
+        }
+        document.addPage(page)
+        ByteArrayOutputStream().use { imageBytes ->
+            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, imageBytes)) {
+                "Unable to encode the redacted page image."
+            }
+            val image = PDImageXObject.createFromByteArray(
+                document, imageBytes.toByteArray(), "redacted-page"
+            )
+            PDPageContentStream(document, page).use { stream ->
+                stream.drawImage(image, 0f, 0f, widthPoints, heightPoints)
+            }
+        }
+    }
+
+    /**
+     * Replaces only the selected page's content stream in place. This alone is not
+     * secure redaction: the caller must copy the result into a fresh document
+     * (see PdfFreshDocumentCopy) before saving, as [redact] does, or removed
+     * content can remain recoverable through other references.
      */
     internal fun replacePageWithRasterizedImage(
         document: PDDocument,

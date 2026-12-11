@@ -89,6 +89,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -711,7 +712,7 @@ private fun renderSmoothStrokesToBitmap(strokes: List<BézierStroke>, width: Int
 
     for (s in strokes) {
         if (s.points.size > 1) {
-            paint.color = s.color.hashCode()
+            paint.color = s.color.toArgb()
             paint.alpha = (s.alpha * 255).toInt().coerceIn(0, 255)
             paint.strokeWidth = s.strokeWidth
 

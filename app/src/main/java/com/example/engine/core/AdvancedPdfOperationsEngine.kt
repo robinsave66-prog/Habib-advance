@@ -359,20 +359,10 @@ object AdvancedPdfOperationsEngine {
             tempSource.delete()
         }
 
-        // Final safety guarantee
-        if (pagesData.isEmpty() || pagesData.all { it.paragraphs.isEmpty() }) {
-            pagesData.clear()
-            pagesData.add(
-                ExtractedPdfPageData(
-                    pageNumber = 1,
-                    paragraphs = listOf(
-                        ExtractedParagraph("Habib Advance Editor Document Export", isHeading = true, isBold = true, fontSizePt = 16),
-                        ExtractedParagraph("All document contents were preserved for OpenXML Word processing.")
-                    )
-                )
-            )
-        }
-
+        // Never synthesize body text: when extraction finds nothing (blank,
+        // image-only, encrypted or unreadable PDF) return the empty result
+        // as-is so callers can report failure instead of exporting invented
+        // content as if it came from the source document.
         pagesData
     }
 
@@ -415,6 +405,24 @@ object AdvancedPdfOperationsEngine {
         val targetFile = File(docsDir, safeName)
 
         val pages = extractRichTextFromPdf(context, pdfUri)
+
+        // Fail loudly instead of fabricating a document when no real text
+        // could be extracted. Table-only content still counts as content.
+        // Callers already surface thrown errors to the user (see
+        // DocxConversionScreen's "Conversion failed" toast).
+        val hasExtractedContent = pages.any { page ->
+            page.paragraphs.any { it.text.isNotBlank() } ||
+                page.detectedTables.any { table ->
+                    table.any { row -> row.any { it.isNotBlank() } }
+                }
+        }
+        if (!hasExtractedContent) {
+            throw IllegalStateException(
+                "No readable text could be extracted from this PDF, so no Word " +
+                    "document was created. The PDF may be blank, image-only, " +
+                    "encrypted, or unreadable."
+            )
+        }
 
         // Build complete, valid OpenXML WordprocessingML document
         val docXml = buildString {

@@ -79,7 +79,7 @@ class PdfBoxOverlayExportEngine(private val context: Context) {
                     }
                 }
                 highlightAnnotationEngine.appendHighlights(document, highlightsByPage)
-                document.save(output)
+                highlightAnnotationEngine.saveWithFreshDocumentCopy(document, output)
             }
             output
         } catch (error: Exception) {

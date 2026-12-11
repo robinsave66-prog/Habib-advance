@@ -3,6 +3,9 @@ package com.example.engine.pdfbox
 import android.content.Context
 import android.net.Uri
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.cos.COSArray
+import com.tom_roush.pdfbox.cos.COSDictionary
+import com.tom_roush.pdfbox.cos.COSName
 import com.tom_roush.pdfbox.multipdf.PDFMergerUtility
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
@@ -35,12 +38,25 @@ class PdfBoxDocumentEngine(private val context: Context) {
         outputFileName: String
     ): File = withContext(Dispatchers.IO) {
         require(pageIndices.isNotEmpty()) { "Select at least one page to delete." }
-        editSource(sourceUri, outputFileName) { document ->
+        withSource(sourceUri) { document ->
             val pages = document.pages.toList()
             require(pageIndices.all { it in pages.indices }) { "A selected page is outside the document." }
             require(pages.size - pageIndices.size >= 1) { "A PDF must contain at least one page." }
-            pages.forEachIndexed { index, page ->
-                if (index in pageIndices) document.pages.remove(page)
+            // Save only the kept pages into a brand-new document. Removing pages from
+            // the loaded document and saving it would keep deleted content reachable
+            // through catalog entries (outlines, AcroForm widgets, named destinations,
+            // structure tree, embedded files) and through annotations on kept pages
+            // that point at a deleted page. See PdfFreshDocumentCopy.
+            val keptIndices = pages.indices.filter { it !in pageIndices }
+            val output = createOutputFile(outputFileName)
+            try {
+                PdfFreshDocumentCopy.saveCopyOfPages(
+                    document, keptIndices, output, preserveAnnotations = true
+                )
+                output
+            } catch (error: Exception) {
+                output.delete()
+                throw error
             }
         }
     }
@@ -134,11 +150,17 @@ class PdfBoxDocumentEngine(private val context: Context) {
                 "Page selection contains duplicates or invalid page numbers."
             }
             val output = createOutputFile(outputFileName)
-            PDDocument().use { destination ->
-                pageIndices.forEach { index -> destination.importPage(pages[index]) }
-                destination.save(output)
+            try {
+                // Same fresh-document copy as deletePages: raw importPage would let
+                // annotations on extracted pages pull non-extracted pages back in.
+                PdfFreshDocumentCopy.saveCopyOfPages(
+                    source, pageIndices, output, preserveAnnotations = true
+                )
+                output
+            } catch (error: Exception) {
+                output.delete()
+                throw error
             }
-            output
         }
     }
 
@@ -280,5 +302,114 @@ class PdfBoxDocumentEngine(private val context: Context) {
         val target = File(directory, safeName)
         require(!target.exists()) { "A file with this name already exists. Choose another name." }
         return target
+    }
+}
+
+/**
+ * Copies kept pages into a brand-new [PDDocument] so removed content cannot survive
+ * in the saved file.
+ *
+ * Saving the loaded source document after deleting pages, replacing a content
+ * stream, removing annotations or stripping catalog keys is not enough: the removed
+ * objects can stay reachable through other references (catalog outlines / AcroForm /
+ * name trees / structure tree / embedded files / XMP, annotation destinations and
+ * parent chains pointing at removed pages, page thumbnails and article beads), and
+ * PDFBox writes everything reachable from the trailer. A fresh document starts with
+ * an empty catalog and Info dictionary, and only the pages imported here — with the
+ * page/annotation entries below stripped — can reach the output.
+ *
+ * Deliberate trade-off: document-level data is not carried over (bookmarks, AcroForm,
+ * embedded files, XMP/Info metadata, structure tree, page labels, optional-content
+ * configuration). That is the safe default for operations whose purpose is removing
+ * content; callers that must preserve such data must not use this helper.
+ *
+ * [PDDocument.importPage] in PDFBox-Android 2.0.27 shallow-copies the page
+ * dictionary, copies the content stream into the destination, and sets media box,
+ * crop box and rotation from the (inheritance-aware) source getters, so boxes and
+ * rotation are preserved. It does not import inherited resources, so those are
+ * attached explicitly below. Because the copy is shallow, entries that could pull
+ * source objects back in are removed or replaced on the copied dictionary only;
+ * the source document is never mutated.
+ */
+internal object PdfFreshDocumentCopy {
+
+    /** Page entries that can reference removed content or document-level data. */
+    private val pageKeysToStrip = listOf(
+        "AA", "AF", "Thumb", "Metadata", "PieceInfo", "StructParents",
+        "B", "SeparationInfo", "TemplateInstantiated", "PresSteps",
+        "ID", "LastModified"
+    )
+
+    /**
+     * Annotation entries that can reference other pages/annotations or document-level
+     * data (destinations, actions, form-field parents, structure parents, embedded
+     * files). Kept annotations therefore lose link destinations and form behaviour.
+     */
+    private val annotationKeysToStrip = listOf(
+        "Parent", "Dest", "A", "PA", "AA", "StructParent", "OC", "AF",
+        "IRT", "Popup", "Next", "Ref", "ExData", "FS", "Sound", "Movie"
+    )
+
+    /**
+     * Annotation subtypes dropped even when annotations are preserved: widgets belong
+     * to the (not copied) AcroForm and their parent chain can reach removed pages;
+     * file/sound/movie/rich-media annotations carry embedded payloads; popups belong
+     * to a parent markup annotation.
+     */
+    private val droppedAnnotationSubtypes = setOf(
+        "Widget", "FileAttachment", "Sound", "Movie", "RichMedia",
+        "Popup", "PrinterMark", "TrapNet"
+    )
+
+    fun saveCopyOfPages(
+        source: PDDocument,
+        pageIndices: List<Int>,
+        output: File,
+        preserveAnnotations: Boolean
+    ) {
+        require(pageIndices.isNotEmpty()) { "At least one page must be kept." }
+        PDDocument().use { destination ->
+            pageIndices.forEach { index ->
+                importKeptPage(destination, source.getPage(index), preserveAnnotations)
+            }
+            destination.save(output)
+        }
+    }
+
+    fun importKeptPage(
+        destination: PDDocument,
+        sourcePage: PDPage,
+        preserveAnnotations: Boolean
+    ): PDPage {
+        val imported = destination.importPage(sourcePage)
+        val pageDictionary = imported.cosObject
+        pageKeysToStrip.forEach { key -> pageDictionary.removeItem(COSName.getPDFName(key)) }
+        // importPage does not carry resources inherited from the source page tree.
+        if (!pageDictionary.containsKey(COSName.getPDFName("Resources"))) {
+            sourcePage.resources?.let { imported.resources = it }
+        }
+        val annotations = sourcePage.cosObject.getCOSArray(COSName.ANNOTS)
+        if (!preserveAnnotations || annotations == null) {
+            pageDictionary.removeItem(COSName.ANNOTS)
+            return imported
+        }
+        val keptAnnotations = COSArray()
+        for (index in 0 until annotations.size()) {
+            val annotation = annotations.getObject(index) as? COSDictionary ?: continue
+            if (annotation.getNameAsString(COSName.SUBTYPE) in droppedAnnotationSubtypes) continue
+            // Copy before stripping so the source document is not mutated, and point
+            // /P at the imported page instead of the source page dictionary (which
+            // would pull the source page and its old content stream into the output).
+            val copy = COSDictionary(annotation)
+            annotationKeysToStrip.forEach { key -> copy.removeItem(COSName.getPDFName(key)) }
+            copy.setItem(COSName.getPDFName("P"), pageDictionary)
+            keptAnnotations.add(copy)
+        }
+        if (keptAnnotations.size() == 0) {
+            pageDictionary.removeItem(COSName.ANNOTS)
+        } else {
+            pageDictionary.setItem(COSName.ANNOTS, keptAnnotations)
+        }
+        return imported
     }
 }

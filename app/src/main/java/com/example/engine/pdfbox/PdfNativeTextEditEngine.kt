@@ -298,7 +298,18 @@ class PdfNativeTextEditEngine(private val context: Context) {
                 }
                 page.setContents(rewritten)
                 }
-                document.save(output)
+                // Save through a fresh document containing only the edited pages.
+                // Saving the loaded document would keep the replaced text operand
+                // reachable through catalog/annotation references to the old page
+                // objects. Annotations on the pages are preserved in sanitized form;
+                // document-level data (forms, outlines, metadata, embedded files)
+                // is not carried over. See PdfFreshDocumentCopy.
+                PdfFreshDocumentCopy.saveCopyOfPages(
+                    document,
+                    (0 until document.numberOfPages).toList(),
+                    output,
+                    preserveAnnotations = true
+                )
             }
             output
         } catch (error: Exception) {

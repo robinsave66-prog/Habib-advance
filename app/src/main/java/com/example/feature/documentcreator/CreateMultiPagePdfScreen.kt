@@ -93,6 +93,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.ui.input.pointer.positionChanged
@@ -903,8 +904,12 @@ fun CreateMultiPagePdfScreen(
                                 height = 60f,
                                 text = newTextValue,
                                 fontSizePt = newTextFontSize,
-                                textColor = newTextColor.hashCode().toLong(),
-                                backgroundColor = if (newTextBgColor == Color.Transparent) null else newTextBgColor.hashCode().toLong(),
+                                // Store unsigned ARGB (e.g. 0xFF0F3B66), the format
+                                // preview Color(Long) and export Paint.color expect;
+                                // Color.hashCode() is not a color value. Masking
+                                // keeps the Long positive like every other store.
+                                textColor = newTextColor.toArgb().toLong() and 0xFFFFFFFFL,
+                                backgroundColor = if (newTextBgColor == Color.Transparent) null else newTextBgColor.toArgb().toLong() and 0xFFFFFFFFL,
                                 isBold = newTextBold,
                                 isItalic = newTextItalic
                             )

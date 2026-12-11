@@ -66,10 +66,22 @@ class PdfTextHighlightAnnotationEngine(private val context: Context) {
             }
         }
 
+    /**
+     * Replaces the editor-owned Highlight annotations in [document] in place.
+     *
+     * Removing entries from /Annots is not by itself enough to make the old
+     * highlights unrecoverable: they can stay reachable through the structure tree
+     * or through other annotations' /IRT and /Popup references, which are stripped
+     * below. The caller must additionally save with [saveWithFreshDocumentCopy]
+     * instead of `document.save(...)`, so no other reference in the loaded document
+     * (catalog name trees, AcroForm, outlines, metadata) can carry removed
+     * annotation content into the output file.
+     */
     suspend fun appendHighlights(
         document: PDDocument,
         highlightsByPage: Map<Int, List<PdfTextHighlight>>
     ) = withContext(Dispatchers.IO) {
+        val removedHighlights = mutableSetOf<COSDictionary>()
         for (pageIndex in 0 until document.numberOfPages) {
             // PDPage.annotations may be exposed through a wrapper whose bulk-removal
             // operation does not reliably update the underlying /Annots COSArray.
@@ -82,7 +94,31 @@ class PdfTextHighlightAnnotationEngine(private val context: Context) {
                 if (entry is COSDictionary &&
                     entry.getNameAsString(COSName.SUBTYPE) == PDAnnotationTextMarkup.SUB_TYPE_HIGHLIGHT
                 ) {
+                    removedHighlights += entry
                     annotationArray.remove(index)
+                }
+            }
+        }
+        if (removedHighlights.isNotEmpty()) {
+            // The structure tree can reference removed annotations and retain their
+            // alternate text; remaining annotations can reference them via /IRT or
+            // /Popup. Drop those references so the removed highlights are not
+            // reachable even if the caller saves this document directly.
+            val catalog = document.documentCatalog.cosObject
+            catalog.removeItem(COSName.getPDFName("StructTreeRoot"))
+            catalog.removeItem(COSName.getPDFName("MarkInfo"))
+            for (pageIndex in 0 until document.numberOfPages) {
+                val pageDictionary = document.getPage(pageIndex).cosObject
+                pageDictionary.removeItem(COSName.getPDFName("StructParents"))
+                val annotationArray = pageDictionary.getCOSArray(COSName.ANNOTS) ?: continue
+                for (index in 0 until annotationArray.size()) {
+                    val entry = annotationArray.getObject(index) as? COSDictionary ?: continue
+                    listOf("IRT", "Popup").forEach { key ->
+                        val reference = entry.getDictionaryObject(COSName.getPDFName(key))
+                        if (reference is COSDictionary && reference in removedHighlights) {
+                            entry.removeItem(COSName.getPDFName(key))
+                        }
+                    }
                 }
             }
         }
@@ -138,6 +174,23 @@ class PdfTextHighlightAnnotationEngine(private val context: Context) {
                 page.annotations.add(annotation)
             }
         }
+    }
+
+    /**
+     * Saves [document] by copying only its pages (with sanitized annotations,
+     * including the current Highlight set) into a brand-new document. Callers that
+     * removed highlights with [appendHighlights] must save through this instead of
+     * `document.save(...)`, or removed highlight content can remain recoverable
+     * through catalog/annotation references in the loaded document. Blocking I/O;
+     * call from an IO dispatcher.
+     */
+    fun saveWithFreshDocumentCopy(document: PDDocument, output: File) {
+        PdfFreshDocumentCopy.saveCopyOfPages(
+            document,
+            (0 until document.numberOfPages).toList(),
+            output,
+            preserveAnnotations = true
+        )
     }
 
     private data class PdfRect(

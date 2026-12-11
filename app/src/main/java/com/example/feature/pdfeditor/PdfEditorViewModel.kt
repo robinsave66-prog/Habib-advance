@@ -120,6 +120,11 @@ class PdfEditorViewModel(
 
     private var sourceDocUri: Uri? = null
 
+    // Incremented on every loadDocument() so async work started for a
+    // previous document (word extraction, a slow open) can tell that its
+    // results no longer belong to the document now being edited.
+    private var documentGeneration = 0
+
     // System clipboard & formatted text clipboard cache
     private var clipboardElement: EditorElement? = null
     var cachedClipboardText: String? = null
@@ -133,14 +138,45 @@ class PdfEditorViewModel(
     var cachedClipboardIsItalic: Boolean = false
         private set
 
-    fun loadDocument(uri: Uri, documentName: String? = null) {
-        sourceDocUri = uri
-        wordRangeSelectionAnchor = null
+    /**
+     * Drops every piece of state that belongs to the previously open
+     * document. In particular the detected-word cache is keyed only by page
+     * index, so leaving it populated would let the next document reuse the
+     * previous document's words (extraction is skipped for cached pages).
+     */
+    private fun clearPerDocumentState() {
+        _detectedWords.value = emptyMap()
         _selectedWords.value = emptyList()
+        wordRangeSelectionAnchor = null
+        _selectedElementId.value = null
+        _elements.value = emptyMap()
+        _highlights.value = emptyMap()
+        undoStack.clear()
+        redoStack.clear()
+        clipboardElement = null
+        cachedClipboardText = null
+        cachedClipboardFontSizePt = 16f
+        cachedClipboardTextColor = 0xFF000000
+        cachedClipboardIsBold = false
+        cachedClipboardIsItalic = false
+    }
+
+    fun loadDocument(uri: Uri, documentName: String? = null) {
+        // Clear synchronously, before the async open: stale state from the
+        // previous document must never be shown against, or applied to, the
+        // new one, including when the open goes on to fail.
+        documentGeneration++
+        val generation = documentGeneration
+        sourceDocUri = uri
+        clearPerDocumentState()
+        _currentPage.value = 0
         _status.value = EditorUiStatus.Loading("Loading PDF for editing...")
 
         viewModelScope.launch {
-            when (val result = renderer.openDocument(uri)) {
+            val result = renderer.openDocument(uri)
+            // A newer loadDocument() superseded this one while opening.
+            if (generation != documentGeneration) return@launch
+            when (result) {
                 is PdfLoadResult.Success -> {
                     val info = result.documentInfo
                     _status.value = EditorUiStatus.Loaded(info.copy(title = documentName ?: info.title))
@@ -148,6 +184,10 @@ class PdfEditorViewModel(
                     val dims = renderer.getPageDimensions(0) ?: Pair(595, 842)
                     _pageDimensions.value = dims
                     _elements.value = emptyMap()
+                    // Clear again: a render/extraction that ran while the
+                    // document was still opening must not seed the word
+                    // cache for the newly loaded document.
+                    _detectedWords.value = emptyMap()
                     _highlights.value = runCatching { highlightAnnotationEngine.readHighlights(uri) }.getOrDefault(emptyMap())
                     undoStack.clear()
                     redoStack.clear()
@@ -166,6 +206,7 @@ class PdfEditorViewModel(
     }
 
     suspend fun renderPageBitmap(pageIndex: Int, targetWidth: Int, targetHeight: Int): Bitmap? {
+        val generation = documentGeneration
         val bmp = renderer.renderPage(pageIndex, targetWidth, targetHeight)
         if (bmp != null && !_detectedWords.value.containsKey(pageIndex)) {
             val (wPt, hPt) = _pageDimensions.value
@@ -177,7 +218,11 @@ class PdfEditorViewModel(
                 pageHeightPt = hPt,
                 sourceUri = sourceDocUri
             )
-            _detectedWords.update { it + (pageIndex to words) }
+            // Discard words extracted for a document that has since been
+            // replaced; caching them would leak them into the new document.
+            if (generation == documentGeneration) {
+                _detectedWords.update { it + (pageIndex to words) }
+            }
         }
         return bmp
     }

@@ -7,6 +7,12 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.example.engine.editor.PdfHighlightRect
 import com.example.engine.editor.PdfTextHighlight
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.cos.COSArray
+import com.tom_roush.pdfbox.cos.COSDictionary
+import com.tom_roush.pdfbox.cos.COSFloat
+import com.tom_roush.pdfbox.cos.COSInteger
+import com.tom_roush.pdfbox.cos.COSName
+import com.tom_roush.pdfbox.cos.COSString
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
@@ -21,7 +27,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.util.zip.InflaterInputStream
 
 @RunWith(AndroidJUnit4::class)
 class PdfTextHighlightAnnotationInstrumentedTest {
@@ -105,6 +113,126 @@ class PdfTextHighlightAnnotationInstrumentedTest {
         } finally {
             source.delete()
             output.delete()
+        }
+    }
+
+    @Test
+    fun removedHighlightSecretIsNotRecoverableAfterFreshCopySave() = runBlocking {
+        val secret = "ZQXHIGHLIGHTSECRET98765"
+        val source = File(context.cacheDir, "highlight-secret-source-${System.nanoTime()}.pdf")
+        val output = File(context.cacheDir, "highlight-secret-output-${System.nanoTime()}.pdf")
+        try {
+            PDDocument().use { document ->
+                val page = PDPage(PDRectangle(300f, 240f))
+                document.addPage(page)
+                PDPageContentStream(document, page).use { stream ->
+                    stream.beginText()
+                    stream.setFont(PDType1Font.HELVETICA, 14f)
+                    stream.newLineAtOffset(20f, 200f)
+                    stream.showText("Keep this searchable")
+                    stream.endText()
+                }
+                page.cosObject.setItem(COSName.ANNOTS, COSArray().apply {
+                    add(COSDictionary().apply {
+                        setItem(
+                            COSName.SUBTYPE,
+                            COSName.getPDFName(PDAnnotationTextMarkup.SUB_TYPE_HIGHLIGHT)
+                        )
+                        setItem(COSName.RECT, COSArray().apply {
+                            add(COSFloat(20f)); add(COSFloat(190f))
+                            add(COSFloat(120f)); add(COSFloat(215f))
+                        })
+                        setItem(COSName.getPDFName("QuadPoints"), COSArray().apply {
+                            listOf(20f, 215f, 120f, 215f, 20f, 190f, 120f, 190f)
+                                .forEach { add(COSFloat(it)) }
+                        })
+                        setItem(COSName.getPDFName("Contents"), COSString(secret))
+                        setItem(COSName.getPDFName("StructParent"), COSInteger.get(0))
+                    })
+                })
+                page.cosObject.setItem(
+                    COSName.getPDFName("StructParents"), COSInteger.get(0)
+                )
+                document.documentCatalog.cosObject.setItem(
+                    COSName.getPDFName("StructTreeRoot"),
+                    COSDictionary().apply {
+                        setItem(COSName.getPDFName("ActualText"), COSString(secret))
+                    }
+                )
+                document.documentInformation.title = secret
+                document.save(source)
+            }
+
+            PDDocument.load(source).use { document ->
+                // Empty replacement set removes the old highlight.
+                engine.appendHighlights(document, emptyMap())
+                engine.saveWithFreshDocumentCopy(document, output)
+            }
+
+            assertSecretAbsentFromSavedPdf(output, secret)
+            PDDocument.load(output).use { reopened ->
+                assertTrue(PDFTextStripper().getText(reopened).contains("Keep this searchable"))
+                assertTrue(
+                    reopened.getPage(0).annotations.none {
+                        it.subtype == PDAnnotationTextMarkup.SUB_TYPE_HIGHLIGHT
+                    }
+                )
+            }
+        } finally {
+            source.delete()
+            output.delete()
+        }
+    }
+
+    /** Scans raw bytes, hex-encoded forms and every inflated stream for [secret]. */
+    private fun assertSecretAbsentFromSavedPdf(file: File, secret: String) {
+        val bytes = file.readBytes()
+        val rawText = String(bytes, Charsets.ISO_8859_1)
+        assertFalse("Secret must not appear in raw output bytes", rawText.contains(secret))
+        listOf(Charsets.US_ASCII, Charsets.UTF_16BE).forEach { charset ->
+            val hex = secret.toByteArray(charset)
+                .joinToString("") { byte -> "%02X".format(byte.toInt() and 0xFF) }
+            assertFalse(
+                "Secret must not appear hex-encoded in output bytes",
+                rawText.contains(hex, ignoreCase = true)
+            )
+        }
+        var searchFrom = 0
+        while (true) {
+            val streamKeyword = rawText.indexOf("stream", searchFrom)
+            if (streamKeyword < 0) break
+            if (streamKeyword >= 3 && rawText.substring(streamKeyword - 3, streamKeyword) == "end") {
+                searchFrom = streamKeyword + "stream".length
+                continue
+            }
+            var dataStart = streamKeyword + "stream".length
+            if (rawText.startsWith("\r\n", dataStart)) dataStart += 2
+            else if (rawText.startsWith("\n", dataStart) || rawText.startsWith("\r", dataStart)) dataStart += 1
+            val dataEnd = rawText.indexOf("endstream", dataStart)
+            if (dataEnd < 0) break
+            var segmentEnd = dataEnd
+            while (segmentEnd > dataStart &&
+                (bytes[segmentEnd - 1] == '\n'.code.toByte() || bytes[segmentEnd - 1] == '\r'.code.toByte())
+            ) {
+                segmentEnd--
+            }
+            val segment = bytes.copyOfRange(dataStart, segmentEnd)
+            val inflated = runCatching {
+                InflaterInputStream(ByteArrayInputStream(segment)).use { it.readBytes() }
+            }.getOrNull()
+            if (inflated != null) {
+                val inflatedText = String(inflated, Charsets.ISO_8859_1)
+                assertFalse(
+                    "Secret must not appear in any inflated output stream",
+                    inflatedText.contains(secret)
+                )
+                val utf16Secret = String(secret.toByteArray(Charsets.UTF_16BE), Charsets.ISO_8859_1)
+                assertFalse(
+                    "Secret must not appear UTF-16BE in any inflated output stream",
+                    inflatedText.contains(utf16Secret)
+                )
+            }
+            searchFrom = dataEnd + "endstream".length
         }
     }
 }
