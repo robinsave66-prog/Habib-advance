@@ -70,7 +70,7 @@ object PdfExportEngine {
         }
         val fillPaint = Paint().apply {
             isAntiAlias = true
-            style = Paint.Style.FILL
+            setStyle(Paint.Style.FILL)
         }
 
         val totalPages = minOf(pageCount, renderer.pageCount)
