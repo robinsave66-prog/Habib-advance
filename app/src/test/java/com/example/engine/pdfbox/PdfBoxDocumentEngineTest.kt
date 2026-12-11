@@ -9,6 +9,7 @@ import com.tom_roush.pdfbox.cos.COSDictionary
 import com.tom_roush.pdfbox.cos.COSFloat
 import com.tom_roush.pdfbox.cos.COSName
 import com.tom_roush.pdfbox.cos.COSString
+import com.tom_roush.pdfbox.cos.COSStream
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
@@ -597,5 +598,26 @@ internal fun assertSecretAbsentFromSavedPdf(file: File, secret: String) {
             )
         }
         searchFrom = dataEnd + "endstream".length
+    }
+
+    // Decode every indirect stream using its declared PDF filters, including
+    // streams in the cross-reference object table that are not page-tree reachable.
+    PDDocument.load(file).use { document ->
+        document.document.objects.forEachIndexed { index, cosObject ->
+            val stream = cosObject.getObject() as? COSStream ?: return@forEachIndexed
+            val decodedText = stream.createInputStream().use {
+                String(it.readBytes(), Charsets.ISO_8859_1)
+            }
+            assertFalse("Secret must not appear in decoded PDF stream #$index", decodedText.contains(secret))
+            val utf16Secret = String(secret.toByteArray(Charsets.UTF_16BE), Charsets.ISO_8859_1)
+            assertFalse("Secret must not appear UTF-16BE in decoded PDF stream #$index", decodedText.contains(utf16Secret))
+            listOf(Charsets.US_ASCII, Charsets.UTF_16BE).forEach { charset ->
+                val hex = secret.toByteArray(charset).joinToString("") { byte ->
+                    "%02X".format(byte.toInt() and 0xFF)
+                }
+                assertFalse("Secret must not appear hex-encoded in decoded PDF stream #$index",
+                    decodedText.contains(hex, ignoreCase = true))
+            }
+        }
     }
 }
