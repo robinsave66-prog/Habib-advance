@@ -148,11 +148,17 @@ object DocumentCreatorEngine {
         elementsByPage: Map<Int, List<com.example.engine.editor.EditorElement>>,
         outputFileName: String
     ): File = withContext(Dispatchers.IO) {
-        val docsDir = File(context.filesDir, "documents").apply { if (!exists()) mkdirs() }
-        val safeName = if (outputFileName.endsWith(".pdf", ignoreCase = true)) {
-            outputFileName.trim().replace("\\s+".toRegex(), "_")
+        require(pageCount > 0) { "A PDF must contain at least one page." }
+        require(pageWidthPt > 0 && pageHeightPt > 0) { "PDF page dimensions must be positive." }
+        val docsDir = File(context.filesDir, "documents").apply {
+            if (!exists() && !mkdirs()) throw IOException("Cannot create the documents folder.")
+            if (!isDirectory) throw IOException("The documents path is not a directory.")
+        }
+        val requestedName = outputFileName.trim().ifBlank { "Document" }
+        val safeName = if (requestedName.endsWith(".pdf", ignoreCase = true)) {
+            requestedName.replace("\\s+".toRegex(), "_")
         } else {
-            "${outputFileName.trim().replace("\\s+".toRegex(), "_")}.pdf"
+            "${requestedName.replace("\\s+".toRegex(), "_")}.pdf"
         }
         val targetFile = uniqueOutputFile(docsDir, safeName)
 
