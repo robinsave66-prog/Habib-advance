@@ -216,6 +216,8 @@ fun CreateMultiPagePdfScreen(
                     )
                     pageElements.add(imageElem)
                     selectedElementId = imageElem.id
+                } else {
+                    Toast.makeText(context, "The selected image could not be opened. Please choose another image.", Toast.LENGTH_LONG).show()
                 }
             }
         }
