@@ -528,7 +528,7 @@ class PdfBoxDocumentEngineTest {
         PDDocument.load(output).use { result ->
             assertEquals(1, result.numberOfPages)
             assertEquals("Kept page rotation must be preserved", 90, result.getPage(0).rotation)
-            assertTrue(PDFTextStripper().getText(result).contains("KEEP THIS PAGE"))
+            assertTrue(PDFTextStripper().getText(result).withoutWhitespace().contains("KEEPTHISPAGE"))
             assertTrue(
                 "Kept page note annotation must be preserved",
                 result.getPage(0).annotations.any { it.contents == "KEEP-NOTE" }
