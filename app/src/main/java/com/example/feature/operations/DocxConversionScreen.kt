@@ -100,7 +100,7 @@ fun DocxConversionScreen(
     val scope = rememberCoroutineScope()
 
     var currentMode by rememberSaveable(key = "docx_currentMode") { mutableStateOf(initialMode) }
-    var selectedUri by rememberSaveable(key = "docx_selectedUri", saver = NullableUriSaver) { mutableStateOf<Uri?>(null) }
+    var selectedUri by rememberSaveable(key = "docx_selectedUri", stateSaver = NullableUriSaver) { mutableStateOf<Uri?>(null) }
     var selectedFileName by rememberSaveable(key = "docx_selectedFileName") { mutableStateOf<String?>(null) }
     var selectedFileSize by rememberSaveable(key = "docx_selectedFileSize") { mutableStateOf<Long?>(null) }
     var outputNameInput by rememberSaveable(key = "docx_outputNameInput") {
