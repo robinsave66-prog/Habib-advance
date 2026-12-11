@@ -15,7 +15,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -81,7 +80,6 @@ import androidx.compose.runtime.toMutableStateList
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -173,7 +171,6 @@ fun CreateMultiPagePdfScreen(
     val imagePreviewCache = remember { mutableStateMapOf<String, Bitmap>() }
 
     var selectedElementId by remember { mutableStateOf<String?>(null) }
-    val selectedElementIdState = rememberUpdatedState(selectedElementId)
 
     // Canvas Zoom & Pan
     var zoomScale by remember { mutableFloatStateOf(1.0f) }
@@ -1203,7 +1200,7 @@ private suspend fun loadBitmapFromUri(context: Context, uri: Uri): Bitmap? = wit
             ?: return@runCatching null
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
         val options = BitmapFactory.Options().apply {
-            inSampleSize = DocumentCreatorEngine.calculateInSampleSize(bounds.outWidth, bounds.outHeight, 4096)
+            inSampleSize = DocumentCreatorEngine.calculateInSampleSize(bounds.outWidth, bounds.outHeight, 2048)
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
         context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
