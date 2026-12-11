@@ -160,7 +160,7 @@ fun SignPdfScreen(
     var currentPoints = remember { mutableStateListOf<Offset>() }
 
     // Customization states
-    var strokeColor by rememberSaveable(key = "sign_strokeColor", saver = ColorSaver) { mutableStateOf(Color(0xFF0F3B66)) }
+    var strokeColor by rememberSaveable(key = "sign_strokeColor", stateSaver = ColorSaver) { mutableStateOf(Color(0xFF0F3B66)) }
     var strokeWidthPx by rememberSaveable(key = "sign_strokeWidthPx") { mutableFloatStateOf(6f) }
     var strokeAlpha by rememberSaveable(key = "sign_strokeAlpha") { mutableFloatStateOf(1.0f) }
 
@@ -178,12 +178,12 @@ fun SignPdfScreen(
     }
 
     // PDF Stamp Selection
-    var selectedPdfUri by rememberSaveable(key = "sign_selectedPdfUri", saver = NullableUriSaver) { mutableStateOf<Uri?>(null) }
+    var selectedPdfUri by rememberSaveable(key = "sign_selectedPdfUri", stateSaver = NullableUriSaver) { mutableStateOf<Uri?>(null) }
     var selectedPdfName by rememberSaveable(key = "sign_selectedPdfName") { mutableStateOf<String?>(null) }
     var targetPageToSign by rememberSaveable(key = "sign_targetPageToSign") { mutableIntStateOf(1) }
     var signedOutputName by rememberSaveable(key = "sign_signedOutputName") { mutableStateOf("Signature_Stamped_Document_${System.currentTimeMillis() % 10000}.pdf") }
     var isSigning by remember { mutableStateOf(false) }
-    var selectedSignatureFile by rememberSaveable(key = "sign_selectedSignatureFile", saver = NullableFileSaver) { mutableStateOf<File?>(null) }
+    var selectedSignatureFile by rememberSaveable(key = "sign_selectedSignatureFile", stateSaver = NullableFileSaver) { mutableStateOf<File?>(null) }
     var signatureHorizontalPosition by rememberSaveable(key = "sign_signatureHorizontalPosition") { mutableFloatStateOf(0.78f) }
     var signatureVerticalPosition by rememberSaveable(key = "sign_signatureVerticalPosition") { mutableFloatStateOf(0.08f) }
     var signatureWidthFraction by rememberSaveable(key = "sign_signatureWidthFraction") { mutableFloatStateOf(0.38f) }
@@ -778,4 +778,47 @@ private fun queryDocName(context: Context, uri: Uri): String? {
         }
     } catch (_: Exception) {}
     return name
+}
+
+
+/** Compact, versioned text format for the unsaved signature draft. */
+private fun serializeStrokes(strokes: List<BézierStroke>): String {
+    val encoder = java.util.Base64.getEncoder()
+    return buildString {
+        append("HABIB_SIGNATURE_DRAFT\\t1\\n")
+        strokes.forEach { stroke ->
+            val points = stroke.points.joinToString(";") { "${it.x},${it.y}" }
+            val encodedPoints = encoder.encodeToString(points.toByteArray(Charsets.UTF_8))
+            append(stroke.color.toArgb()).append('\\t')
+                .append(stroke.strokeWidth).append('\\t')
+                .append(stroke.alpha).append('\\t')
+                .append(encodedPoints).append('\\n')
+        }
+    }
+}
+
+private fun deserializeStrokes(serialized: String?): List<BézierStroke> {
+    if (serialized.isNullOrBlank()) return emptyList()
+    val lines = serialized.lineSequence().toList()
+    if (lines.firstOrNull() != "HABIB_SIGNATURE_DRAFT\\t1") return emptyList()
+    val decoder = java.util.Base64.getDecoder()
+    return lines.drop(1).mapNotNull { line ->
+        val fields = line.split('\\t')
+        if (fields.size != 4) return@mapNotNull null
+        val color = fields[0].toIntOrNull() ?: return@mapNotNull null
+        val width = fields[1].toFloatOrNull()?.takeIf { it.isFinite() && it > 0f } ?: return@mapNotNull null
+        val alpha = fields[2].toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: return@mapNotNull null
+        val pointText = runCatching { String(decoder.decode(fields[3]), Charsets.UTF_8) }.getOrNull()
+            ?: return@mapNotNull null
+        val points = pointText.split(';').mapNotNull { pair ->
+            val xy = pair.split(',')
+            if (xy.size != 2) null else {
+                val x = xy[0].toFloatOrNull()
+                val y = xy[1].toFloatOrNull()
+                if (x == null || y == null || !x.isFinite() || !y.isFinite()) null
+                else Offset(x, y)
+            }
+        }
+        if (points.size < 2) null else BézierStroke(points, Color(color), width, alpha)
+    }
 }
