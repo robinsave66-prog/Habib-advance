@@ -118,6 +118,14 @@ class AndroidNativePdfRenderer(private val context: Context) : IPdfRenderer {
                     return@withContext PdfLoadResult.PasswordRequired("Password protected PDF: ${e.message}")
                 } catch (e: Exception) {
                     return@withContext PdfLoadResult.Corrupted("Unable to parse PDF: ${e.localizedMessage}")
+                } catch (e: LinkageError) {
+                    // Native PdfRenderer unavailable (e.g. Robolectric, which
+                    // has no PdfRenderer shadow): UnsatisfiedLinkError is an
+                    // Error, not an Exception, so it must not escape and crash
+                    // the caller (ViewModel loadDocument launches this async).
+                    return@withContext PdfLoadResult.Corrupted(
+                        "PDF renderer unavailable: ${e.localizedMessage}"
+                    )
                 }
 
                 // Snapshot page count/dimensions while serialized; pages are
@@ -156,15 +164,21 @@ class AndroidNativePdfRenderer(private val context: Context) : IPdfRenderer {
                 throw e
             } catch (e: Exception) {
                 PdfLoadResult.Error(e)
+            } catch (e: LinkageError) {
+                // e.g. openPage/pageCount hitting an unshadowed native method
+                // while snapshotting dimensions.
+                PdfLoadResult.Corrupted("PDF renderer unavailable: ${e.localizedMessage}")
             } finally {
                 // No-ops on success (locals nulled above); on any failure or
                 // cancellation this releases the renderer, FD and temp file.
                 try {
                     localRenderer?.close()
-                } catch (_: Exception) {}
+                } catch (_: Exception) {
+                } catch (_: LinkageError) {}
                 try {
                     localPfd?.close()
-                } catch (_: Exception) {}
+                } catch (_: Exception) {
+                } catch (_: LinkageError) {}
                 try {
                     localTemp?.delete()
                 } catch (_: Exception) {}
@@ -253,6 +267,10 @@ class AndroidNativePdfRenderer(private val context: Context) : IPdfRenderer {
                     // never published, so reclaim it immediately.
                     bitmap?.recycle()
                     null
+                } catch (_: LinkageError) {
+                    // Native PdfRenderer.Page.render unavailable (Robolectric).
+                    bitmap?.recycle()
+                    null
                 }
             }
         }
@@ -298,12 +316,14 @@ class AndroidNativePdfRenderer(private val context: Context) : IPdfRenderer {
     private fun closeInternal() {
         try {
             renderer?.close()
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+        } catch (_: LinkageError) {}
         renderer = null
 
         try {
             pfd?.close()
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+        } catch (_: LinkageError) {}
         pfd = null
 
         try {

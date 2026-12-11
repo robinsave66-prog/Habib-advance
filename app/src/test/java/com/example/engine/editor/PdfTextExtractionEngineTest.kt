@@ -473,7 +473,15 @@ class PdfTextExtractionEngineTest {
                 stream.beginText()
                 stream.setFont(PDType1Font.HELVETICA, 12f)
                 stream.newLineAtOffset(40f, 720f)
-                stream.showText((1..30).joinToString(" ") { "word$it" })
+                // Three lines that fit the page width: a single 30-word line
+                // would run far past the CropBox, and glyphs outside the
+                // visible page must not be what makes the native layer
+                // count as "sufficient" for skipping OCR.
+                stream.showText((1..10).joinToString(" ") { "word$it" })
+                stream.newLineAtOffset(0f, -20f)
+                stream.showText((11..20).joinToString(" ") { "word$it" })
+                stream.newLineAtOffset(0f, -20f)
+                stream.showText((21..30).joinToString(" ") { "word$it" })
                 stream.endText()
             }
             document.save(rich)

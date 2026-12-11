@@ -44,6 +44,28 @@ data class DetectedPdfLine(
 )
 
 /**
+ * A paragraph / line-block of detected words: consecutive visual lines that
+ * belong together (similar font size, normal line spacing, shared column),
+ * so a tap can open the whole block for Word-like editing and the edited
+ * text can reflow inside the block instead of being squeezed into one word.
+ * Formatting is the block's dominant formatting (median size, majority
+ * bold/italic); mixed-format runs inside the block keep their own formatting
+ * on the native path because the engine splices the edit into the original
+ * paragraph runs.
+ */
+data class DetectedPdfParagraph(
+    val words: List<DetectedPdfWord>,
+    val bounds: RectF,
+    val text: String,
+    val lineCount: Int,
+    val fontSizePt: Float,
+    val isBold: Boolean,
+    val isItalic: Boolean,
+    val textColor: Long,
+    val isOcr: Boolean
+)
+
+/**
  * Extraction outcome that distinguishes "page genuinely has no text" from
  * "the PDF/OCR engine failed", so callers can surface an error instead of
  * silently showing an empty, unselectable page.
@@ -140,6 +162,15 @@ object PdfTextExtractionEngine {
                 nativeParseError = native.nativeParseError,
                 ocrError = error.message ?: "OCR failed on this page."
             )
+        } catch (error: LinkageError) {
+            // Tesseract JNI unavailable (e.g. Robolectric host JVM):
+            // UnsatisfiedLinkError is an Error, not an Exception, and must
+            // surface as an OCR failure instead of crashing extraction.
+            PdfTextExtractionResult(
+                words = nativeWords,
+                nativeParseError = native.nativeParseError,
+                ocrError = error.message ?: "OCR engine unavailable on this device."
+            )
         }
     }
 
@@ -205,6 +236,11 @@ object PdfTextExtractionEngine {
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
+            PdfTextExtractionResult(
+                emptyList(),
+                nativeParseError = error.message ?: "The PDF text layer could not be parsed."
+            )
+        } catch (error: LinkageError) {
             PdfTextExtractionResult(
                 emptyList(),
                 nativeParseError = error.message ?: "The PDF text layer could not be parsed."
@@ -446,6 +482,147 @@ object PdfTextExtractionEngine {
             }
             return groupGlyphsIntoWords(glyphs, pageIndex)
         }
+    }
+
+    /**
+     * Groups detected words into paragraph/line blocks for tap-to-edit.
+     *
+     * Lines come from [groupWordsIntoLines]; a line is first split at large
+     * horizontal gaps so two columns sharing a baseline do not merge into one
+     * block. Consecutive line segments then merge into one paragraph only
+     * when all of these hold:
+     * - vertical gap is normal line spacing, not a paragraph break
+     *   (gap <= 0.75x the taller line height);
+     * - they share a column: x-ranges overlap, or left edges align (indent /
+     *   list), or right edges align (RTL / justified);
+     * - font sizes are similar (ratio <= 1.35), so a heading does not merge
+     *   into the body text below it;
+     * - both are native text or both OCR, so a native header over a scanned
+     *   body stays separate (the two need different edit paths).
+     *
+     * This is a heuristic over glyph geometry: PDFs store no paragraph
+     * structure, so tables, captions and tightly-set multi-column layouts can
+     * still group imperfectly. Word/range selection remains available via
+     * long-press for those cases.
+     */
+    fun groupWordsIntoParagraphs(words: List<DetectedPdfWord>): List<DetectedPdfParagraph> {
+        val usable = words.filter {
+            it.text.isNotBlank() && it.bounds.width() > 0f && it.bounds.height() > 0f
+        }
+        if (usable.isEmpty()) return emptyList()
+
+        // Visual lines, split into column segments at wide horizontal gaps.
+        class Segment(val words: List<DetectedPdfWord>, val bounds: RectF)
+        val segments = mutableListOf<Segment>()
+        for (line in groupWordsIntoLines(usable)) {
+            var current = mutableListOf<DetectedPdfWord>()
+            fun flush() {
+                if (current.isNotEmpty()) {
+                    segments += Segment(
+                        current.toList(),
+                        RectF(
+                            current.minOf { it.bounds.left },
+                            current.minOf { it.bounds.top },
+                            current.maxOf { it.bounds.right },
+                            current.maxOf { it.bounds.bottom }
+                        )
+                    )
+                    current = mutableListOf()
+                }
+            }
+            for (word in line.sortedBy { it.bounds.left }) {
+                val previous = current.lastOrNull()
+                if (previous != null) {
+                    val gap = word.bounds.left - previous.bounds.right
+                    val columnGap = max(24f, max(previous.bounds.height(), word.bounds.height()) * 4f)
+                    if (gap > columnGap) flush()
+                }
+                current += word
+            }
+            flush()
+        }
+        segments.sortWith(compareBy<Segment> { it.bounds.top }.thenBy { it.bounds.left })
+
+        fun medianFontSize(segment: Segment): Float =
+            segment.words.map { it.fontSizePt }.sorted().let { it[it.size / 2] }.coerceAtLeast(1f)
+
+        fun sameBlock(previous: Segment, next: Segment): Boolean {
+            val verticalGap = next.bounds.top - previous.bounds.bottom
+            val lineHeight = max(previous.bounds.height(), next.bounds.height()).coerceAtLeast(1f)
+            // Overlapping/touching lines (superscripts, tight leading) merge;
+            // a clear blank-line gap starts a new paragraph.
+            if (verticalGap > max(4f, lineHeight * 0.75f)) return false
+            if (verticalGap < -lineHeight * 0.5f) return false // different columns, same band
+            val prevSize = medianFontSize(previous)
+            val nextSize = medianFontSize(next)
+            if (max(prevSize, nextSize) / minOf(prevSize, nextSize) > 1.35f) return false
+            val prevOcr = previous.words.count { it.isOcr } * 2 > previous.words.size
+            val nextOcr = next.words.count { it.isOcr } * 2 > next.words.size
+            if (prevOcr != nextOcr) return false
+            val overlap = minOf(previous.bounds.right, next.bounds.right) -
+                maxOf(previous.bounds.left, next.bounds.left)
+            val narrower = minOf(previous.bounds.width(), next.bounds.width()).coerceAtLeast(1f)
+            val alignTolerance = max(6f, lineHeight * 2f)
+            return overlap >= narrower * 0.25f ||
+                abs(previous.bounds.left - next.bounds.left) <= alignTolerance ||
+                abs(previous.bounds.right - next.bounds.right) <= alignTolerance
+        }
+
+        val blocks = mutableListOf<MutableList<Segment>>()
+        for (segment in segments) {
+            // Prefer the most recent block whose last segment continues into
+            // this one (handles interleaved columns: left column line, right
+            // column line, left column next line).
+            val target = blocks.asReversed().firstOrNull { block ->
+                sameBlock(block.last(), segment)
+            }
+            if (target == null) blocks += mutableListOf(segment) else target += segment
+        }
+
+        return blocks.map { block ->
+            val orderedWords = block.flatMap { orderLineWords(it.words) }
+            val sizes = orderedWords.map { it.fontSizePt }.sorted()
+            DetectedPdfParagraph(
+                words = orderedWords,
+                bounds = RectF(
+                    orderedWords.minOf { it.bounds.left },
+                    orderedWords.minOf { it.bounds.top },
+                    orderedWords.maxOf { it.bounds.right },
+                    orderedWords.maxOf { it.bounds.bottom }
+                ),
+                text = block.joinToString(" ") { segment ->
+                    orderLineWords(segment.words).joinToString(" ") { it.text }
+                }.replace(Regex("\\s+"), " ").trim(),
+                lineCount = block.size,
+                fontSizePt = sizes[sizes.size / 2].coerceIn(1f, 200f),
+                isBold = orderedWords.count { it.isBold } * 2 > orderedWords.size,
+                isItalic = orderedWords.count { it.isItalic } * 2 > orderedWords.size,
+                textColor = orderedWords.first().textColor,
+                isOcr = orderedWords.count { it.isOcr } * 2 > orderedWords.size
+            )
+        }.sortedWith(compareBy<DetectedPdfParagraph> { it.bounds.top }.thenBy { it.bounds.left })
+    }
+
+    /** Paragraph block containing the tapped word, or null when no word is hit. */
+    fun findParagraphAt(
+        touchPtX: Float,
+        touchPtY: Float,
+        words: List<DetectedPdfWord>
+    ): DetectedPdfParagraph? {
+        val hit = findWordAt(touchPtX, touchPtY, words) ?: return null
+        return groupWordsIntoParagraphs(words)
+            .firstOrNull { paragraph -> paragraph.words.any { it.id == hit.id } }
+            ?: DetectedPdfParagraph(
+                words = listOf(hit),
+                bounds = RectF(hit.bounds),
+                text = hit.text,
+                lineCount = 1,
+                fontSizePt = hit.fontSizePt,
+                isBold = hit.isBold,
+                isItalic = hit.isItalic,
+                textColor = hit.textColor,
+                isOcr = hit.isOcr
+            )
     }
 
     fun findWordAt(touchPtX: Float, touchPtY: Float, words: List<DetectedPdfWord>): DetectedPdfWord? {

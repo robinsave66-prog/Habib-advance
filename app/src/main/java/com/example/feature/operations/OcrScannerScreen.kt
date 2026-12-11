@@ -55,10 +55,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -69,6 +71,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.core.state.DraftFiles
 import com.example.feature.documentcreator.DocumentCreatorEngine
 import com.example.engine.ocr.OcrLanguage
 import com.example.engine.ocr.OfflineTesseractOcrEngine
@@ -77,6 +80,7 @@ import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -96,10 +100,30 @@ fun OcrScannerScreen(
     val clipboardManager = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
 
-    // Keep the result empty until a real OCR operation returns recognized text.
-    var recognizedText by remember { mutableStateOf("") }
-    var sourceLabel by remember { mutableStateOf("No document selected") }
-    var selectedLanguage by remember { mutableStateOf(OcrLanguage.ENGLISH) }
+    // OCR result is file-backed (too large for the saved-state Bundle):
+    // restored on entry, autosaved on change, cleared by the Clear button.
+    val ocrDraftFile = remember { File(context.filesDir, "ocr_result_draft.txt") }
+    val restoredOcr = remember {
+        DraftFiles.read(ocrDraftFile)?.split("\n", limit = 2)
+            ?.takeIf { it.size == 2 && it[1].isNotBlank() }
+    }
+    var recognizedText by remember { mutableStateOf(restoredOcr?.get(1) ?: "") }
+    var sourceLabel by rememberSaveable(key = "ocr_sourceLabel") {
+        mutableStateOf(restoredOcr?.get(0) ?: "No document selected")
+    }
+    LaunchedEffect(recognizedText, sourceLabel) {
+        delay(350)
+        withContext(Dispatchers.IO) {
+            if (recognizedText.isBlank()) {
+                DraftFiles.clear(ocrDraftFile)
+            } else {
+                DraftFiles.writeAtomically(
+                    ocrDraftFile, sourceLabel + "\n" + recognizedText
+                )
+            }
+        }
+    }
+    var selectedLanguage by rememberSaveable(key = "ocr_selectedLanguage") { mutableStateOf(OcrLanguage.ENGLISH) }
 
     var isScanning by remember { mutableStateOf(false) }
     var scanProgress by remember { mutableFloatStateOf(0f) }

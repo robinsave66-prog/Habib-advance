@@ -42,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -50,6 +51,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.core.state.takePersistableReadGrant
+import com.example.core.state.NullableUriSaver
 import com.example.engine.pdfbox.PdfBoxDocumentEngine
 import kotlinx.coroutines.launch
 import java.io.File
@@ -66,10 +69,10 @@ fun PdfSecurityScreen(
     BackHandler(onBack = onBackClick)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var mode by remember { mutableStateOf(PdfSecurityMode.PROTECT) }
-    var sourceUri by remember { mutableStateOf<Uri?>(null) }
-    var sourceName by remember { mutableStateOf<String?>(null) }
-    var outputName by remember { mutableStateOf("Protected_Document.pdf") }
+    var mode by rememberSaveable(key = "security_mode") { mutableStateOf(PdfSecurityMode.PROTECT) }
+    var sourceUri by rememberSaveable(key = "security_sourceUri", saver = NullableUriSaver) { mutableStateOf<Uri?>(null) }
+    var sourceName by rememberSaveable(key = "security_sourceName") { mutableStateOf<String?>(null) }
+    var outputName by rememberSaveable(key = "security_outputName") { mutableStateOf("Protected_Document.pdf") }
     var userPassword by remember { mutableStateOf("") }
     var ownerPassword by remember { mutableStateOf("") }
     var currentPassword by remember { mutableStateOf("") }
@@ -78,6 +81,7 @@ fun PdfSecurityScreen(
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
+            context.takePersistableReadGrant(uri)
             sourceUri = uri
             sourceName = uri.lastPathSegment?.substringAfterLast('/') ?: "Selected PDF"
             val base = sourceName.orEmpty().substringBeforeLast('.').ifBlank { "Document" }

@@ -98,6 +98,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -207,73 +208,73 @@ fun DocumentViewerScreen(
     var isLoading by remember { mutableStateOf(true) }
     var parsedContent by remember { mutableStateOf<ParsedDocumentContent?>(null) }
     var isConvertingToPdf by remember { mutableStateOf(false) }
-    var showOfficeEditDialog by remember { mutableStateOf(false) }
+    var showOfficeEditDialog by rememberSaveable(key = "office_showOfficeEditDialog") { mutableStateOf(false) }
     var isOfficeEditing by remember { mutableStateOf(false) }
-    var officeFindText by remember { mutableStateOf("") }
-    var officeReplaceText by remember { mutableStateOf("") }
-    var officeSheetName by remember { mutableStateOf("") }
-    var officeCellReference by remember { mutableStateOf("A1") }
-    var officeCellValue by remember { mutableStateOf("") }
-    var officeFormula by remember { mutableStateOf("") }
-    var officeBulkEdits by remember { mutableStateOf("") }
-    var officeApplyTextStyle by remember { mutableStateOf(false) }
-    var officeTextBold by remember { mutableStateOf(false) }
-    var officeTextItalic by remember { mutableStateOf(false) }
-    var officeTextUnderline by remember { mutableStateOf(false) }
-    var officeTextSizePt by remember { mutableStateOf("12") }
-    var officeTextColorHex by remember { mutableStateOf("000000") }
-    var officeParagraphAlignment by remember { mutableStateOf("LEFT") }
-    var officeFormatCell by remember { mutableStateOf(false) }
-    var officeEditSheetDimensions by remember { mutableStateOf(false) }
-    var officeEditSheetVisibility by remember { mutableStateOf(false) }
-    var officeHideSheet by remember { mutableStateOf(false) }
-    var officeSetRowHeight by remember { mutableStateOf(false) }
-    var officeRowNumber by remember { mutableStateOf("1") }
-    var officeRowHeightPt by remember { mutableStateOf("24") }
-    var officeSetColumnWidth by remember { mutableStateOf(false) }
-    var officeColumnLetter by remember { mutableStateOf("A") }
-    var officeColumnWidth by remember { mutableStateOf("18") }
-    var officeFillColorHex by remember { mutableStateOf("FFFFFF") }
-    var officeTextApplyWrap by remember { mutableStateOf(false) }
-    var officeEditTableCell by remember { mutableStateOf(false) }
-    var officeFormatTableCell by remember { mutableStateOf(false) }
-    var officeTableFillColorHex by remember { mutableStateOf("FFFFFF") }
-    var officeEditDocxImage by remember { mutableStateOf(false) }
-    var officeEditPageLayout by remember { mutableStateOf(false) }
-    var officePageWidthTwips by remember { mutableStateOf("11906") }
-    var officePageHeightTwips by remember { mutableStateOf("16838") }
-    var officePageTopMargin by remember { mutableStateOf("1440") }
-    var officePageBottomMargin by remember { mutableStateOf("1440") }
-    var officePageLeftMargin by remember { mutableStateOf("1440") }
-    var officePageRightMargin by remember { mutableStateOf("1440") }
-    var officeDocxImageName by remember { mutableStateOf("") }
-    var officeDocxImageX by remember { mutableStateOf("0") }
-    var officeDocxImageY by remember { mutableStateOf("0") }
-    var officeDocxImageWidth by remember { mutableStateOf("914400") }
-    var officeDocxImageHeight by remember { mutableStateOf("685800") }
-    var officeTableIndex by remember { mutableStateOf("0") }
-    var officeTableRow by remember { mutableStateOf("0") }
-    var officeTableCell by remember { mutableStateOf("0") }
-    var officeEditPptxGeometry by remember { mutableStateOf(false) }
-    var officeEditPptxShapeStyle by remember { mutableStateOf(false) }
-    var officePptxFillColorHex by remember { mutableStateOf("FFFFFF") }
-    var officePptxLineColorHex by remember { mutableStateOf("000000") }
-    var officePptxObjectName by remember { mutableStateOf("") }
-    var officePptxSlideNumber by remember { mutableStateOf("1") }
-    var officePptxX by remember { mutableStateOf("0") }
-    var officePptxY by remember { mutableStateOf("0") }
-    var officePptxWidth by remember { mutableStateOf("914400") }
-    var officePptxHeight by remember { mutableStateOf("514350") }
-    var officePptxRotation by remember { mutableStateOf("0") }
-    var officeResizeSlides by remember { mutableStateOf(false) }
-    var officeSlideWidth by remember { mutableStateOf("9144000") }
-    var officeSlideHeight by remember { mutableStateOf("5143500") }
+    var officeFindText by rememberSaveable(key = "office_officeFindText") { mutableStateOf("") }
+    var officeReplaceText by rememberSaveable(key = "office_officeReplaceText") { mutableStateOf("") }
+    var officeSheetName by rememberSaveable(key = "office_officeSheetName") { mutableStateOf("") }
+    var officeCellReference by rememberSaveable(key = "office_officeCellReference") { mutableStateOf("A1") }
+    var officeCellValue by rememberSaveable(key = "office_officeCellValue") { mutableStateOf("") }
+    var officeFormula by rememberSaveable(key = "office_officeFormula") { mutableStateOf("") }
+    var officeBulkEdits by rememberSaveable(key = "office_officeBulkEdits") { mutableStateOf("") }
+    var officeApplyTextStyle by rememberSaveable(key = "office_officeApplyTextStyle") { mutableStateOf(false) }
+    var officeTextBold by rememberSaveable(key = "office_officeTextBold") { mutableStateOf(false) }
+    var officeTextItalic by rememberSaveable(key = "office_officeTextItalic") { mutableStateOf(false) }
+    var officeTextUnderline by rememberSaveable(key = "office_officeTextUnderline") { mutableStateOf(false) }
+    var officeTextSizePt by rememberSaveable(key = "office_officeTextSizePt") { mutableStateOf("12") }
+    var officeTextColorHex by rememberSaveable(key = "office_officeTextColorHex") { mutableStateOf("000000") }
+    var officeParagraphAlignment by rememberSaveable(key = "office_officeParagraphAlignment") { mutableStateOf("LEFT") }
+    var officeFormatCell by rememberSaveable(key = "office_officeFormatCell") { mutableStateOf(false) }
+    var officeEditSheetDimensions by rememberSaveable(key = "office_officeEditSheetDimensions") { mutableStateOf(false) }
+    var officeEditSheetVisibility by rememberSaveable(key = "office_officeEditSheetVisibility") { mutableStateOf(false) }
+    var officeHideSheet by rememberSaveable(key = "office_officeHideSheet") { mutableStateOf(false) }
+    var officeSetRowHeight by rememberSaveable(key = "office_officeSetRowHeight") { mutableStateOf(false) }
+    var officeRowNumber by rememberSaveable(key = "office_officeRowNumber") { mutableStateOf("1") }
+    var officeRowHeightPt by rememberSaveable(key = "office_officeRowHeightPt") { mutableStateOf("24") }
+    var officeSetColumnWidth by rememberSaveable(key = "office_officeSetColumnWidth") { mutableStateOf(false) }
+    var officeColumnLetter by rememberSaveable(key = "office_officeColumnLetter") { mutableStateOf("A") }
+    var officeColumnWidth by rememberSaveable(key = "office_officeColumnWidth") { mutableStateOf("18") }
+    var officeFillColorHex by rememberSaveable(key = "office_officeFillColorHex") { mutableStateOf("FFFFFF") }
+    var officeTextApplyWrap by rememberSaveable(key = "office_officeTextApplyWrap") { mutableStateOf(false) }
+    var officeEditTableCell by rememberSaveable(key = "office_officeEditTableCell") { mutableStateOf(false) }
+    var officeFormatTableCell by rememberSaveable(key = "office_officeFormatTableCell") { mutableStateOf(false) }
+    var officeTableFillColorHex by rememberSaveable(key = "office_officeTableFillColorHex") { mutableStateOf("FFFFFF") }
+    var officeEditDocxImage by rememberSaveable(key = "office_officeEditDocxImage") { mutableStateOf(false) }
+    var officeEditPageLayout by rememberSaveable(key = "office_officeEditPageLayout") { mutableStateOf(false) }
+    var officePageWidthTwips by rememberSaveable(key = "office_officePageWidthTwips") { mutableStateOf("11906") }
+    var officePageHeightTwips by rememberSaveable(key = "office_officePageHeightTwips") { mutableStateOf("16838") }
+    var officePageTopMargin by rememberSaveable(key = "office_officePageTopMargin") { mutableStateOf("1440") }
+    var officePageBottomMargin by rememberSaveable(key = "office_officePageBottomMargin") { mutableStateOf("1440") }
+    var officePageLeftMargin by rememberSaveable(key = "office_officePageLeftMargin") { mutableStateOf("1440") }
+    var officePageRightMargin by rememberSaveable(key = "office_officePageRightMargin") { mutableStateOf("1440") }
+    var officeDocxImageName by rememberSaveable(key = "office_officeDocxImageName") { mutableStateOf("") }
+    var officeDocxImageX by rememberSaveable(key = "office_officeDocxImageX") { mutableStateOf("0") }
+    var officeDocxImageY by rememberSaveable(key = "office_officeDocxImageY") { mutableStateOf("0") }
+    var officeDocxImageWidth by rememberSaveable(key = "office_officeDocxImageWidth") { mutableStateOf("914400") }
+    var officeDocxImageHeight by rememberSaveable(key = "office_officeDocxImageHeight") { mutableStateOf("685800") }
+    var officeTableIndex by rememberSaveable(key = "office_officeTableIndex") { mutableStateOf("0") }
+    var officeTableRow by rememberSaveable(key = "office_officeTableRow") { mutableStateOf("0") }
+    var officeTableCell by rememberSaveable(key = "office_officeTableCell") { mutableStateOf("0") }
+    var officeEditPptxGeometry by rememberSaveable(key = "office_officeEditPptxGeometry") { mutableStateOf(false) }
+    var officeEditPptxShapeStyle by rememberSaveable(key = "office_officeEditPptxShapeStyle") { mutableStateOf(false) }
+    var officePptxFillColorHex by rememberSaveable(key = "office_officePptxFillColorHex") { mutableStateOf("FFFFFF") }
+    var officePptxLineColorHex by rememberSaveable(key = "office_officePptxLineColorHex") { mutableStateOf("000000") }
+    var officePptxObjectName by rememberSaveable(key = "office_officePptxObjectName") { mutableStateOf("") }
+    var officePptxSlideNumber by rememberSaveable(key = "office_officePptxSlideNumber") { mutableStateOf("1") }
+    var officePptxX by rememberSaveable(key = "office_officePptxX") { mutableStateOf("0") }
+    var officePptxY by rememberSaveable(key = "office_officePptxY") { mutableStateOf("0") }
+    var officePptxWidth by rememberSaveable(key = "office_officePptxWidth") { mutableStateOf("914400") }
+    var officePptxHeight by rememberSaveable(key = "office_officePptxHeight") { mutableStateOf("514350") }
+    var officePptxRotation by rememberSaveable(key = "office_officePptxRotation") { mutableStateOf("0") }
+    var officeResizeSlides by rememberSaveable(key = "office_officeResizeSlides") { mutableStateOf(false) }
+    var officeSlideWidth by rememberSaveable(key = "office_officeSlideWidth") { mutableStateOf("9144000") }
+    var officeSlideHeight by rememberSaveable(key = "office_officeSlideHeight") { mutableStateOf("5143500") }
     var pendingOfficeOutput by remember { mutableStateOf<File?>(null) }
     val officeEditingEngine = remember(context) { OfficeOpenXmlEditingEngine(context) }
 
     // Search query state
-    var showSearchBar by remember { mutableStateOf(false) }
-    var searchQuery by remember { mutableStateOf("") }
+    var showSearchBar by rememberSaveable(key = "office_showSearchBar") { mutableStateOf(false) }
+    var searchQuery by rememberSaveable(key = "office_searchQuery") { mutableStateOf("") }
 
     // Save to Device via SAF CreateDocument
     val saveToDeviceLauncher = rememberLauncherForActivityResult(

@@ -148,9 +148,18 @@ class PdfSecureRedactionEngine(private val context: Context) {
         } catch (error: Exception) {
             output.delete()
             throw error
+        } catch (error: LinkageError) {
+            // Native PdfRenderer unavailable (e.g. Robolectric): clean up the
+            // reserved output and fail honestly instead of leaking the file
+            // and crashing with an Error callers do not expect.
+            output.delete()
+            throw IllegalStateException(
+                "PDF rendering is unavailable, so the page could not be redacted safely.",
+                error
+            )
         } finally {
-            try { renderer?.close() } catch (_: Exception) {}
-            try { descriptor?.close() } catch (_: Exception) {}
+            try { renderer?.close() } catch (_: Exception) {} catch (_: LinkageError) {}
+            try { descriptor?.close() } catch (_: Exception) {} catch (_: LinkageError) {}
             source.delete()
         }
     }

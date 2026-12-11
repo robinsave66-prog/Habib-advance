@@ -6,6 +6,11 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.net.Uri
 import android.widget.Toast
+import com.example.core.state.DraftFiles
+import com.example.core.state.takePersistableReadGrant
+import com.example.core.state.NullableUriSaver
+import com.example.core.state.NullableFileSaver
+import com.example.core.state.ColorSaver
 import com.example.engine.pdfbox.PdfSignatureStampEngine
 import java.io.ByteArrayOutputStream
 import androidx.activity.compose.BackHandler
@@ -79,7 +84,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -98,6 +105,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.ui.components.UniversalResultDialog
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -124,17 +133,36 @@ fun SignPdfScreen(
     val scope = rememberCoroutineScope()
 
     // Mode: 0 = Draw / Studio, 1 = Stamp onto PDF
-    var currentTab by remember { mutableIntStateOf(0) }
+    var currentTab by rememberSaveable(key = "sign_currentTab") { mutableIntStateOf(0) }
 
-    // Strokes & History for Undo/Redo
-    val strokes = remember { mutableStateListOf<BézierStroke>() }
+    // Strokes & History for Undo/Redo. Drawn strokes are file-backed so
+    // process death (or leaving and returning) does not lose a signature
+    // that has not been saved to the library yet.
+    val strokesDraftFile = remember { File(context.filesDir, "signature_strokes_draft_v1.txt") }
+    val strokes = remember {
+        mutableStateListOf<BézierStroke>().apply {
+            addAll(deserializeStrokes(DraftFiles.read(strokesDraftFile)))
+        }
+    }
+    LaunchedEffect(Unit) {
+        snapshotFlow { strokes.toList() }.collectLatest { current ->
+            delay(350)
+            withContext(Dispatchers.IO) {
+                if (current.isEmpty()) {
+                    DraftFiles.clear(strokesDraftFile)
+                } else {
+                    DraftFiles.writeAtomically(strokesDraftFile, serializeStrokes(current))
+                }
+            }
+        }
+    }
     val redoStack = remember { mutableStateListOf<BézierStroke>() }
     var currentPoints = remember { mutableStateListOf<Offset>() }
 
     // Customization states
-    var strokeColor by remember { mutableStateOf(Color(0xFF0F3B66)) }
-    var strokeWidthPx by remember { mutableFloatStateOf(6f) }
-    var strokeAlpha by remember { mutableFloatStateOf(1.0f) }
+    var strokeColor by rememberSaveable(key = "sign_strokeColor", saver = ColorSaver) { mutableStateOf(Color(0xFF0F3B66)) }
+    var strokeWidthPx by rememberSaveable(key = "sign_strokeWidthPx") { mutableFloatStateOf(6f) }
+    var strokeAlpha by rememberSaveable(key = "sign_strokeAlpha") { mutableFloatStateOf(1.0f) }
 
     // Signature Library (stored transparent PNG files)
     val signatureLibrary = remember { mutableStateListOf<File>() }
@@ -150,15 +178,15 @@ fun SignPdfScreen(
     }
 
     // PDF Stamp Selection
-    var selectedPdfUri by remember { mutableStateOf<Uri?>(null) }
-    var selectedPdfName by remember { mutableStateOf<String?>(null) }
-    var targetPageToSign by remember { mutableIntStateOf(1) }
-    var signedOutputName by remember { mutableStateOf("Signature_Stamped_Document_${System.currentTimeMillis() % 10000}.pdf") }
+    var selectedPdfUri by rememberSaveable(key = "sign_selectedPdfUri", saver = NullableUriSaver) { mutableStateOf<Uri?>(null) }
+    var selectedPdfName by rememberSaveable(key = "sign_selectedPdfName") { mutableStateOf<String?>(null) }
+    var targetPageToSign by rememberSaveable(key = "sign_targetPageToSign") { mutableIntStateOf(1) }
+    var signedOutputName by rememberSaveable(key = "sign_signedOutputName") { mutableStateOf("Signature_Stamped_Document_${System.currentTimeMillis() % 10000}.pdf") }
     var isSigning by remember { mutableStateOf(false) }
-    var selectedSignatureFile by remember { mutableStateOf<File?>(null) }
-    var signatureHorizontalPosition by remember { mutableFloatStateOf(0.78f) }
-    var signatureVerticalPosition by remember { mutableFloatStateOf(0.08f) }
-    var signatureWidthFraction by remember { mutableFloatStateOf(0.38f) }
+    var selectedSignatureFile by rememberSaveable(key = "sign_selectedSignatureFile", saver = NullableFileSaver) { mutableStateOf<File?>(null) }
+    var signatureHorizontalPosition by rememberSaveable(key = "sign_signatureHorizontalPosition") { mutableFloatStateOf(0.78f) }
+    var signatureVerticalPosition by rememberSaveable(key = "sign_signatureVerticalPosition") { mutableFloatStateOf(0.08f) }
+    var signatureWidthFraction by rememberSaveable(key = "sign_signatureWidthFraction") { mutableFloatStateOf(0.38f) }
 
     // Universal Result Dialog state
     var resultDialogFile by remember { mutableStateOf<File?>(null) }
@@ -170,6 +198,7 @@ fun SignPdfScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
+            context.takePersistableReadGrant(uri)
             selectedPdfUri = uri
             val name = queryDocName(context, uri) ?: "Document.pdf"
             selectedPdfName = name

@@ -84,6 +84,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -127,17 +128,17 @@ fun PdfViewerScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     var showJumpDialog by remember { mutableStateOf(false) }
-    var targetPageInput by remember { mutableStateOf("") }
-    var isSearchActive by remember { mutableStateOf(false) }
-    var searchInput by remember { mutableStateOf("") }
+    var targetPageInput by rememberSaveable(key = "viewer_targetPageInput") { mutableStateOf("") }
+    var isSearchActive by rememberSaveable(key = "viewer_isSearchActive") { mutableStateOf(false) }
+    var searchInput by rememberSaveable(key = "viewer_searchInput") { mutableStateOf("") }
     var showThumbnailsSheet by remember { mutableStateOf(false) }
 
     val scope = rememberCoroutineScope()
 
     // Smooth Zoom & Pan States
-    var zoomScale by remember { mutableFloatStateOf(1.0f) }
-    var panOffsetX by remember { mutableFloatStateOf(0f) }
-    var panOffsetY by remember { mutableFloatStateOf(0f) }
+    var zoomScale by rememberSaveable(key = "viewer_zoomScale") { mutableFloatStateOf(1.0f) }
+    var panOffsetX by rememberSaveable(key = "viewer_panOffsetX") { mutableFloatStateOf(0f) }
+    var panOffsetY by rememberSaveable(key = "viewer_panOffsetY") { mutableFloatStateOf(0f) }
 
     LaunchedEffect(documentUri) {
         viewModel.loadDocument(documentUri, documentName)

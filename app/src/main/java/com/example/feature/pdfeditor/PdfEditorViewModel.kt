@@ -18,7 +18,10 @@ import com.example.engine.pdfbox.PdfTextEditEngine
 import com.example.engine.core.IPdfRenderer
 import com.example.engine.core.PdfDocumentInfo
 import com.example.engine.core.PdfLoadResult
+import com.example.engine.editor.DetectedPdfParagraph
 import com.example.engine.editor.DetectedPdfWord
+import com.example.engine.editor.estimateWrappedTextHeightPt
+import com.example.engine.editor.minimalParagraphEdit
 import com.example.engine.editor.EditorElement
 import com.example.engine.editor.ImageElement
 import com.example.engine.editor.PdfTextExtractionEngine
@@ -33,7 +36,11 @@ import com.example.engine.renderer.AndroidNativePdfRenderer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Stack
@@ -166,6 +173,80 @@ class PdfEditorViewModel(
 
     private var sourceDocUri: Uri? = null
 
+    // URI of the document as opened by the user (nav target). Overlay
+    // drafts are keyed to it; sourceDocUri changes when an edit replaces
+    // the underlying file, which invalidates the draft (page structure
+    // may no longer match the original).
+    private var openedDocumentUri: Uri? = null
+    private var sourceReplacedByEdit = false
+    private var draftSuppressed = false
+    private var documentLoading = false
+    // Element/highlight state as of the last successful export; leaving
+    // with exactly this state loses nothing.
+    private var lastExportedElements: Map<Int, List<EditorElement>>? = null
+    private var lastExportedHighlightIds: Set<String>? = null
+    private val draftFile: File
+        get() = EditorDraftStore.draftFile(context.filesDir)
+
+    init {
+        // Autosave overlay elements (debounced) so process death does not
+        // destroy unsaved edits. Empty state clears the draft.
+        viewModelScope.launch {
+            _elements.collectLatest { elements ->
+                val uri = openedDocumentUri
+                if (uri == null || sourceReplacedByEdit || draftSuppressed ||
+                    documentLoading || elements == lastExportedElements
+                ) {
+                    return@collectLatest
+                }
+                delay(350)
+                withContext(Dispatchers.IO) {
+                    if (elements.values.all { it.isEmpty() }) {
+                        EditorDraftStore.clear(draftFile)
+                    } else {
+                        EditorDraftStore.save(draftFile, uri.toString(), elements)
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * True when leaving now would lose work: unsaved overlay elements,
+     * highlight changes vs the loaded baseline, or a source-replacing
+     * edit (page op / native text edit / redaction) not yet exported.
+     */
+    fun hasUnsavedChanges(): Boolean {
+        if (sourceReplacedByEdit) return true
+        val currentIds = _highlights.value.values.flatten().map { it.id }.toSet()
+        val exportedElements = lastExportedElements
+        if (exportedElements != null) {
+            return _elements.value != exportedElements ||
+                currentIds != lastExportedHighlightIds
+        }
+        if (_elements.value.values.any { it.isNotEmpty() }) return true
+        val baselineIds = baselineHighlights.values.flatten().map { it.id }.toSet()
+        return baselineIds != currentIds
+    }
+
+    /** Discard unsaved work and its autosaved draft (exit-confirm path). */
+    fun discardUnsavedChanges() {
+        draftSuppressed = true
+        EditorDraftStore.clear(draftFile)
+        _elements.value = emptyMap()
+        _highlights.value = baselineHighlights
+        undoStack.clear()
+        redoStack.clear()
+        sourceReplacedByEdit = false
+        lastExportedElements = null
+        lastExportedHighlightIds = null
+    }
+
+    private fun onSourceReplacedByEdit() {
+        sourceReplacedByEdit = true
+        EditorDraftStore.clear(draftFile)
+    }
+
     // Incremented on every loadDocument() so async work started for a
     // previous document (word extraction, a slow open) can tell that its
     // results no longer belong to the document now being edited.
@@ -207,6 +288,10 @@ class PdfEditorViewModel(
         cachedClipboardTextColor = 0xFF000000
         cachedClipboardIsBold = false
         cachedClipboardIsItalic = false
+        sourceReplacedByEdit = false
+        draftSuppressed = false
+        lastExportedElements = null
+        lastExportedHighlightIds = null
     }
 
     fun loadDocument(uri: Uri, documentName: String? = null) {
@@ -216,6 +301,8 @@ class PdfEditorViewModel(
         documentGeneration++
         val generation = documentGeneration
         sourceDocUri = uri
+        openedDocumentUri = uri
+        documentLoading = true
         clearPerDocumentState()
         _currentPage.value = 0
         _status.value = EditorUiStatus.Loading("Loading PDF for editing...")
@@ -231,7 +318,14 @@ class PdfEditorViewModel(
                     _currentPage.value = 0
                     val dims = renderer.getPageDimensions(0) ?: Pair(595, 842)
                     _pageDimensions.value = dims
-                    _elements.value = emptyMap()
+                    // Restore autosaved overlay elements for this document
+                    // (process-death / reopen recovery), if any.
+                    val restoredElements = withContext(Dispatchers.IO) {
+                        EditorDraftStore.load(draftFile, uri.toString())
+                    }
+                    if (generation != documentGeneration) return@launch
+                    _elements.value = restoredElements ?: emptyMap()
+                    documentLoading = false
                     // Clear again: a render/extraction that ran while the
                     // document was still opening must not seed the word
                     // cache for the newly loaded document.
@@ -248,12 +342,15 @@ class PdfEditorViewModel(
                     }
                 }
                 is PdfLoadResult.PasswordRequired -> {
+                    documentLoading = false
                     _status.value = EditorUiStatus.Error(result.message)
                 }
                 is PdfLoadResult.Corrupted -> {
+                    documentLoading = false
                     _status.value = EditorUiStatus.Error(result.message)
                 }
                 is PdfLoadResult.Error -> {
+                    documentLoading = false
                     _status.value = EditorUiStatus.Error(result.throwable.localizedMessage ?: "Failed to open PDF")
                 }
             }
@@ -370,6 +467,27 @@ class PdfEditorViewModel(
         }
         return hitWord
     }
+
+    /**
+     * Tap-to-edit entry point: selects the whole paragraph/line block around
+     * the tapped word (see PdfTextExtractionEngine.groupWordsIntoParagraphs)
+     * so the inline editor opens with the full block text and the edit can
+     * reflow inside the block. Returns null (and clears the selection) when
+     * no detected word is hit. Long-press + tap still selects a word range
+     * for precise edits, highlights and redaction.
+     */
+    fun selectParagraphAtPoint(touchPtX: Float, touchPtY: Float): DetectedPdfParagraph? {
+        val page = _currentPage.value
+        val words = _detectedWords.value[page].orEmpty()
+        val paragraph = PdfTextExtractionEngine.findParagraphAt(touchPtX, touchPtY, words)
+        wordRangeSelectionAnchor = null
+        _selectedWords.value = paragraph?.words.orEmpty()
+        _selectedElementId.value = null
+        return paragraph
+    }
+
+    /** True after a long-press anchored a word-range selection awaiting its end tap. */
+    fun hasPendingWordRangeSelection(): Boolean = wordRangeSelectionAnchor != null
 
     fun onLongPressAtPoint(touchPtX: Float, touchPtY: Float) {
         val page = _currentPage.value
@@ -524,6 +642,7 @@ class PdfEditorViewModel(
                 when (val loaded = renderer.openDocument(deletedUri)) {
                     is PdfLoadResult.Success -> {
                         sourceDocUri = deletedUri
+                        onSourceReplacedByEdit()
                         _elements.value = emptyMap()
                         val highlightsLoaded = loadHighlights(deletedUri)
                         _detectedWords.value = emptyMap()
@@ -594,14 +713,10 @@ class PdfEditorViewModel(
             onComplete(false, message)
             return
         }
-        // Empty text is an intentional delete operation for selected native PDF text.
-        // Scanned/OCR content is image-backed and must use the redaction tool to remove it.
-        if (newText.isEmpty() && isOcrSelection) {
-            val message = "For scanned text, enter a replacement or use the redaction tool to remove it."
-            _status.value = EditorUiStatus.Error(message)
-            onComplete(false, message)
-            return
-        }
+        // Empty text is an intentional delete operation: native text is removed
+        // from the content stream, scanned/OCR text is removed by the same
+        // per-line background reconstruction used for replacement, just with
+        // no replacement overlay drawn afterwards.
         val source = sourceDocUri
         if (source == null) {
             val message = "The source PDF is not available for text editing."
@@ -623,6 +738,13 @@ class PdfEditorViewModel(
             onComplete(false, message)
             return
         }
+        // Native edits send only the changed span (see minimalParagraphEdit);
+        // an unchanged paragraph is a successful no-op, not an export.
+        val nativeEdit = if (isOcrSelection) null else minimalParagraphEdit(oldText, newText)
+        if (!isOcrSelection && (nativeEdit == null || nativeEdit.oldSpan.isBlank())) {
+            onComplete(true, null)
+            return
+        }
 
         _status.value = EditorUiStatus.Exporting(
             if (isOcrSelection) "Replacing scanned-page text and flattening PDF pages…" else "Replacing the original PDF text…"
@@ -631,7 +753,7 @@ class PdfEditorViewModel(
             var flattenedSource: File? = null
             var hiddenTextWarning: String? = null
             try {
-                val editedFile = if (isOcrSelection) {
+                val editedFile = if (isOcrSelection) run {
                     val selectedBounds = RectF(
                         words.minOf { it.bounds.left },
                         words.minOf { it.bounds.top },
@@ -657,11 +779,29 @@ class PdfEditorViewModel(
                     hiddenTextWarning = hiddenTextWarningMessage(redaction.hiddenTextWarningPages)
                     val flattened = redaction.file
                     flattenedSource = flattened
-                    val replacementWidth = maxOf(
-                        selectedBounds.width(),
-                        newText.length * fontSizePt * 0.55f
-                    ).coerceAtMost((_pageDimensions.value.first - selectedBounds.left).coerceAtLeast(selectedBounds.width()))
-                    val replacementHeight = maxOf(selectedBounds.height(), fontSizePt * 1.5f)
+                    if (newText.isEmpty()) {
+                        // Delete-only: the redacted/flattened page is the result.
+                        flattenedSource = null
+                        return@run flattened
+                    }
+                    // Reflow inside the original block: keep the block width so
+                    // added text wraps onto new lines (shaped by StaticLayout
+                    // for Bengali/Arabic, font metrics for Latin) instead of
+                    // stretching one line across the page, and size the box
+                    // for the wrapped height so lines are not clipped.
+                    val replacementWidth = selectedBounds.width()
+                        .coerceAtLeast(fontSizePt * 4f)
+                        .coerceAtMost(
+                            (_pageDimensions.value.first - selectedBounds.left)
+                                .coerceAtLeast(selectedBounds.width())
+                        )
+                    val replacementHeight = maxOf(
+                        selectedBounds.height(),
+                        estimateWrappedTextHeightPt(newText, replacementWidth, fontSizePt)
+                    ).coerceAtMost(
+                        (_pageDimensions.value.second - selectedBounds.top)
+                            .coerceAtLeast(selectedBounds.height())
+                    )
                     overlayExportEngine.export(
                         sourceUri = Uri.fromFile(flattened),
                         elementsByPage = mapOf(
@@ -686,13 +826,34 @@ class PdfEditorViewModel(
                         outputFileName = "Scanned_Text_Replacement_${System.currentTimeMillis()}.pdf"
                     )
                 } else {
+                    // Send only the changed span: the engine splices it into
+                    // the original paragraph (preserving unchanged runs'
+                    // formatting) and reflows the block. Matching the whole
+                    // edited paragraph against the PDF's internal text is
+                    // fragile (spacing/hyphenation/ligatures differ).
+                    val edit = nativeEdit!!
+                    // Precise bounds for the changed span when the selection
+                    // words line up with the paragraph text, so repeated
+                    // words elsewhere in the block are not edited by mistake.
+                    val spanWords = words.drop(edit.oldSpanWordStart)
+                        .take(edit.oldSpanWordCount)
+                    val spanBounds = if (spanWords.size == edit.oldSpanWordCount &&
+                        spanWords.isNotEmpty()
+                    ) {
+                        RectF(
+                            spanWords.minOf { it.bounds.left },
+                            spanWords.minOf { it.bounds.top },
+                            spanWords.maxOf { it.bounds.right },
+                            spanWords.maxOf { it.bounds.bottom }
+                        )
+                    } else selectionBounds
                     nativeTextEditEngine.replaceText(
                         sourceUri = source,
                         pageIndex = page,
-                        oldText = oldText,
-                        newText = newText,
+                        oldText = edit.oldSpan,
+                        newText = edit.newSpan,
                         outputFileName = "Native_Text_Edit_${System.currentTimeMillis()}.pdf",
-                        selectionBounds = selectionBounds
+                        selectionBounds = spanBounds
                     )
                 }
                 val editedUri = FileProvider.getUriForFile(
@@ -703,6 +864,7 @@ class PdfEditorViewModel(
                 when (val loaded = renderer.openDocument(editedUri)) {
                     is PdfLoadResult.Success -> {
                         sourceDocUri = editedUri
+                        onSourceReplacedByEdit()
                         // The source file changed; editor highlights are now the
                         // baseline so a later export does not delete highlights
                         // from the new source based on the old file's baseline.
@@ -1028,6 +1190,7 @@ class PdfEditorViewModel(
                 when (val loaded = renderer.openDocument(outputUri)) {
                     is PdfLoadResult.Success -> {
                         sourceDocUri = outputUri
+                        onSourceReplacedByEdit()
                         // Keep editor overlays and remap their page indexes when page structure changes.
                         _elements.value = remapElements(_elements.value)
                             .filterKeys { it in 0 until loaded.documentInfo.pageCount }
@@ -1228,6 +1391,11 @@ class PdfEditorViewModel(
                     highlightsByPage = _highlights.value,
                     removedHighlightsByPage = removedHighlights()
                 )
+                EditorDraftStore.clear(draftFile)
+                sourceReplacedByEdit = false
+                lastExportedElements = _elements.value
+                lastExportedHighlightIds =
+                    _highlights.value.values.flatten().map { it.id }.toSet()
                 _status.value = EditorUiStatus.ExportSuccess(exportedFile)
                 onSuccess(exportedFile)
             } catch (e: Exception) {

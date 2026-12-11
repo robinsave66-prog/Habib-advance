@@ -15,6 +15,7 @@ import com.example.engine.editor.ShapeElement
 import com.example.engine.editor.ShapeType
 import com.example.engine.editor.SignatureElement
 import com.example.engine.editor.TextElement
+import com.example.engine.editor.localStrokesPt
 import com.example.engine.editor.PdfTextHighlight
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
@@ -183,11 +184,8 @@ class PdfBoxOverlayExportEngine(private val context: Context) {
             drawComplexScriptTextImage(document, stream, element)
             return
         }
-        if (element.backgroundColor != null) {
-            setFillColor(stream, element.backgroundColor)
-            stream.addRect(0f, 0f, element.width, element.height)
-            stream.fill()
-        }
+        // Background is drawn after wrapping below, sized to the wrapped
+        // height so reflowed lines keep their background.
         val font = when {
             element.isBold && element.isItalic -> PDType1Font.HELVETICA_BOLD_OBLIQUE
             element.isBold -> PDType1Font.HELVETICA_BOLD
@@ -205,16 +203,27 @@ class PdfBoxOverlayExportEngine(private val context: Context) {
         }
         // The editor wraps text inside its box; export must do the same instead of
         // drawing one overflowing line (and must honour explicit newlines).
-        val lines = wrapLatinText(element.text, element.width.coerceAtLeast(1f), ::measure)
+        // 2pt inset matches the editor/creator preview padding (WYSIWYG).
+        val inset = 2f
+        val textWidth = (element.width - inset * 2).coerceAtLeast(1f)
+        val lines = wrapLatinText(element.text, textWidth, ::measure)
+        val lineHeight = fontSize * 1.3f
+        if (element.backgroundColor != null) {
+            // Cover the full wrapped height: added lines reflow below the
+            // original box instead of losing their background (or clipping).
+            val bgHeight = maxOf(element.height, lines.size * lineHeight + inset)
+            setFillColor(stream, element.backgroundColor)
+            stream.addRect(0f, element.height - bgHeight, element.width, bgHeight)
+            stream.fill()
+        }
         setFillColor(stream, element.textColor)
-        val lineHeight = fontSize * 1.2f
-        var baseline = (element.height - fontSize).coerceAtLeast(0f)
+        var baseline = (element.height - inset - fontSize * 0.85f).coerceAtLeast(0f)
         lines.forEach { line ->
             val lineWidth = measure(line)
             val x = when (element.textAlign.uppercase()) {
-                "CENTER" -> ((element.width - lineWidth) / 2f).coerceAtLeast(0f)
-                "RIGHT" -> (element.width - lineWidth).coerceAtLeast(0f)
-                else -> 0f
+                "CENTER" -> inset + ((textWidth - lineWidth) / 2f).coerceAtLeast(0f)
+                "RIGHT" -> inset + (textWidth - lineWidth).coerceAtLeast(0f)
+                else -> inset
             }
             if (line.isNotEmpty()) {
                 stream.beginText()
@@ -235,7 +244,7 @@ class PdfBoxOverlayExportEngine(private val context: Context) {
                     stream.setLineWidth((fontSize / 16f).coerceAtLeast(0.5f))
                     val y = (baseline - 2f).coerceAtLeast(0f)
                     stream.moveTo(x, y)
-                    stream.lineTo((x + lineWidth).coerceAtMost(element.width), y)
+                    stream.lineTo((x + lineWidth).coerceAtMost(element.width - inset), y)
                     stream.stroke()
                 }
             }
@@ -251,26 +260,6 @@ class PdfBoxOverlayExportEngine(private val context: Context) {
         require(element.width > 0f && element.height > 0f) {
             "Bengali text needs a text box with positive width and height."
         }
-        // Cap raster size so a huge text box cannot exhaust memory; scale down
-        // instead of failing so the text still exports.
-        val maxScale = kotlin.math.sqrt(
-            MAX_TEXT_BITMAP_PIXELS.toDouble() /
-                (element.width.toDouble() * element.height.toDouble())
-        ).toFloat()
-        val scale = minOf(3f, maxScale).coerceAtLeast(0.1f)
-        val bitmapWidth = (element.width * scale).toInt().coerceAtLeast(1)
-        val bitmapHeight = (element.height * scale).toInt().coerceAtLeast(1)
-        val bitmap = Bitmap.createBitmap(bitmapWidth, bitmapHeight, Bitmap.Config.ARGB_8888)
-        try {
-            val canvas = Canvas(bitmap)
-            canvas.scale(scale, scale)
-            element.backgroundColor?.let { background ->
-                val backgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = background.toInt()
-                    style = Paint.Style.FILL
-                }
-                canvas.drawRect(0f, 0f, element.width, element.height, backgroundPaint)
-            }
 
             val typefaceStyle = when {
                 element.isBold && element.isItalic -> Typeface.BOLD_ITALIC
@@ -296,8 +285,11 @@ class PdfBoxOverlayExportEngine(private val context: Context) {
                 "RIGHT" -> Layout.Alignment.ALIGN_OPPOSITE
                 else -> Layout.Alignment.ALIGN_NORMAL
             }
+            // 2pt inset matches the editor/creator preview padding (WYSIWYG).
+            val inset = 2f
+            val layoutWidth = (element.width - inset * 2).toInt().coerceAtLeast(1)
             val layout = StaticLayout.Builder
-                .obtain(element.text, 0, element.text.length, paint, element.width.toInt().coerceAtLeast(1))
+                .obtain(element.text, 0, element.text.length, paint, layoutWidth)
                 .setAlignment(alignment)
                 .setIncludePad(false)
                 .setBreakStrategy(Layout.BREAK_STRATEGY_HIGH_QUALITY)
@@ -311,23 +303,52 @@ class PdfBoxOverlayExportEngine(private val context: Context) {
                     }
                 )
                 .build()
-            canvas.save()
-            canvas.clipRect(0f, 0f, element.width, element.height)
-            layout.draw(canvas)
-            canvas.restore()
-
-            ByteArrayOutputStream().use { output ->
-                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) {
-                    "Unable to render Bengali text for PDF export."
+            // Reflow: text added to a paragraph wraps inside the block width
+            // and grows downward past the original box height instead of
+            // being clipped at the box edge.
+            val drawnHeight = maxOf(element.height, layout.height + inset * 2)
+            // Cap raster size so a huge text box cannot exhaust memory; scale
+            // down instead of failing so the text still exports.
+            val maxScale = kotlin.math.sqrt(
+                MAX_TEXT_BITMAP_PIXELS.toDouble() /
+                    (element.width.toDouble() * drawnHeight.toDouble())
+            ).toFloat()
+            val scale = minOf(3f, maxScale).coerceAtLeast(0.1f)
+            val bitmapWidth = (element.width * scale).toInt().coerceAtLeast(1)
+            val bitmapHeight = (drawnHeight * scale).toInt().coerceAtLeast(1)
+            val bitmap = Bitmap.createBitmap(bitmapWidth, bitmapHeight, Bitmap.Config.ARGB_8888)
+            try {
+                val canvas = Canvas(bitmap)
+                canvas.scale(scale, scale)
+                element.backgroundColor?.let { background ->
+                    val backgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = background.toInt()
+                        style = Paint.Style.FILL
+                    }
+                    canvas.drawRect(0f, 0f, element.width, drawnHeight, backgroundPaint)
                 }
-                val image = PDImageXObject.createFromByteArray(
-                    document, output.toByteArray(), "bengali-text-overlay"
-                )
-                stream.drawImage(image, 0f, 0f, element.width, element.height)
+                canvas.save()
+                canvas.translate(inset, inset)
+                layout.draw(canvas)
+                canvas.restore()
+
+                ByteArrayOutputStream().use { output ->
+                    check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) {
+                        "Unable to render Bengali text for PDF export."
+                    }
+                    val image = PDImageXObject.createFromByteArray(
+                        document, output.toByteArray(), "bengali-text-overlay"
+                    )
+                    // Top-aligned with the element box; extra wrapped height
+                    // extends below it (PDF y grows upward from the box bottom).
+                    stream.drawImage(
+                        image, 0f, element.height - drawnHeight,
+                        element.width, drawnHeight
+                    )
+                }
+            } finally {
+                bitmap.recycle()
             }
-        } finally {
-            bitmap.recycle()
-        }
     }
 
     private fun drawShape(stream: PDPageContentStream, element: ShapeElement) {
@@ -340,8 +361,10 @@ class PdfBoxOverlayExportEngine(private val context: Context) {
                 stream.setGraphicsStateParameters(highlightState)
             }
             if (element.shapeType == ShapeType.CIRCLE) {
-                val radius = minOf(element.width, element.height) / 2f
-                addCircle(stream, radius, radius, radius)
+                // Circle/Oval is inscribed in the element box (an oval when
+                // width != height), matching the editor/creator previews.
+                addEllipse(stream, element.width / 2f, element.height / 2f,
+                    element.width / 2f, element.height / 2f)
             } else {
                 stream.addRect(0f, 0f, element.width, element.height)
             }
@@ -356,8 +379,8 @@ class PdfBoxOverlayExportEngine(private val context: Context) {
                 stream.stroke()
             }
             ShapeType.CIRCLE -> {
-                val radius = minOf(element.width, element.height) / 2f
-                addCircle(stream, radius, radius, radius)
+                addEllipse(stream, element.width / 2f, element.height / 2f,
+                    element.width / 2f, element.height / 2f)
                 stream.stroke()
             }
             ShapeType.LINE -> {
@@ -380,17 +403,29 @@ class PdfBoxOverlayExportEngine(private val context: Context) {
     }
 
     private fun drawSignature(stream: PDPageContentStream, element: SignatureElement) {
-        if (element.pathPoints.size < 2) return
+        val strokes = element.localStrokesPt()
+        if (strokes.isEmpty()) return
         setStrokeColor(stream, element.inkColor)
         stream.setLineWidth(element.inkWidthPt.coerceAtLeast(0.5f))
         stream.setLineCapStyle(1)
         stream.setLineJoinStyle(1)
-        val first = element.pathPoints.first()
-        stream.moveTo(first.first, element.height - first.second)
-        element.pathPoints.drop(1).forEach { point ->
-            stream.lineTo(point.first, element.height - point.second)
+        for (stroke in strokes) {
+            if (stroke.size == 1) {
+                // A single tap is a dot, not an invisible zero-length line.
+                val dot = stroke.first()
+                val radius = element.inkWidthPt.coerceAtLeast(0.5f) / 2f
+                setFillColor(stream, element.inkColor)
+                addEllipse(stream, dot.first, element.height - dot.second, radius, radius)
+                stream.fill()
+                continue
+            }
+            val first = stroke.first()
+            stream.moveTo(first.first, element.height - first.second)
+            stroke.drop(1).forEach { point ->
+                stream.lineTo(point.first, element.height - point.second)
+            }
+            stream.stroke()
         }
-        stream.stroke()
     }
 
     private fun drawImage(document: PDDocument, stream: PDPageContentStream, element: ImageElement) {
@@ -401,13 +436,16 @@ class PdfBoxOverlayExportEngine(private val context: Context) {
         stream.drawImage(image, 0f, 0f, element.width, element.height)
     }
 
-    private fun addCircle(stream: PDPageContentStream, cx: Float, cy: Float, radius: Float) {
-        val k = 0.55228475f * radius
-        stream.moveTo(cx + radius, cy)
-        stream.curveTo(cx + radius, cy + k, cx + k, cy + radius, cx, cy + radius)
-        stream.curveTo(cx - k, cy + radius, cx - radius, cy + k, cx - radius, cy)
-        stream.curveTo(cx - radius, cy - k, cx - k, cy - radius, cx, cy - radius)
-        stream.curveTo(cx + k, cy - radius, cx + radius, cy - k, cx + radius, cy)
+    private fun addEllipse(
+        stream: PDPageContentStream, cx: Float, cy: Float, radiusX: Float, radiusY: Float
+    ) {
+        val kx = 0.55228475f * radiusX
+        val ky = 0.55228475f * radiusY
+        stream.moveTo(cx + radiusX, cy)
+        stream.curveTo(cx + radiusX, cy + ky, cx + kx, cy + radiusY, cx, cy + radiusY)
+        stream.curveTo(cx - kx, cy + radiusY, cx - radiusX, cy + ky, cx - radiusX, cy)
+        stream.curveTo(cx - radiusX, cy - ky, cx - kx, cy - radiusY, cx, cy - radiusY)
+        stream.curveTo(cx + kx, cy - radiusY, cx + radiusX, cy - ky, cx + radiusX, cy)
         stream.closePath()
     }
 

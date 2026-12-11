@@ -46,6 +46,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -96,6 +98,13 @@ import com.example.feature.tools.ToolsScreen
 import com.example.ui.theme.HabibAdvanceEditorTheme
 import kotlinx.coroutines.launch
 import java.io.File
+
+// Uri is Parcelable but nullable Uri needs an explicit saver so the
+// open/editing document survives process death.
+private val NullableUriSaver = Saver<Uri?, String>(
+    save = { it?.toString() ?: "" },
+    restore = { if (it.isEmpty()) null else Uri.parse(it) }
+)
 
 enum class ScreenTab(
     val title: String,
@@ -179,31 +188,44 @@ fun MainAppHost(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var currentTab by remember { mutableStateOf(ScreenTab.HOME) }
-    var viewingDocumentUri by remember { mutableStateOf<Uri?>(initialPdfUri) }
-    var viewingDocumentName by remember { mutableStateOf<String?>(initialPdfUri?.lastPathSegment) }
+    // Navigation state is rememberSaveable (explicit keys: several
+    // full-screen branches share composition positions) so process death
+    // returns the user to the screen/document they were on instead of Home.
+    var currentTab by rememberSaveable(key = "nav_current_tab") { mutableStateOf(ScreenTab.HOME) }
+    var viewingDocumentUri by rememberSaveable(key = "nav_viewing_uri", saver = NullableUriSaver) {
+        mutableStateOf<Uri?>(initialPdfUri)
+    }
+    var viewingDocumentName by rememberSaveable(key = "nav_viewing_name") {
+        mutableStateOf<String?>(initialPdfUri?.lastPathSegment)
+    }
 
-    var editingDocumentUri by remember { mutableStateOf<Uri?>(null) }
-    var editingDocumentName by remember { mutableStateOf<String?>(null) }
-    var showImageToPdfStudio by remember { mutableStateOf(false) }
+    var editingDocumentUri by rememberSaveable(key = "nav_editing_uri", saver = NullableUriSaver) {
+        mutableStateOf<Uri?>(null)
+    }
+    var editingDocumentName by rememberSaveable(key = "nav_editing_name") { mutableStateOf<String?>(null) }
+    var showImageToPdfStudio by rememberSaveable(key = "nav_image_studio") { mutableStateOf(false) }
 
     // Operation Screen States
-    var showDocxConversion by remember { mutableStateOf(false) }
-    var docxConversionMode by remember { mutableStateOf(DocxConversionMode.PDF_TO_WORD) }
+    var showDocxConversion by rememberSaveable(key = "nav_docx_conversion") { mutableStateOf(false) }
+    var docxConversionMode by rememberSaveable(key = "nav_docx_mode") {
+        mutableStateOf(DocxConversionMode.PDF_TO_WORD)
+    }
 
-    var showMergeSplit by remember { mutableStateOf(false) }
-    var mergeSplitMode by remember { mutableStateOf(MergeSplitMode.MERGE) }
+    var showMergeSplit by rememberSaveable(key = "nav_merge_split") { mutableStateOf(false) }
+    var mergeSplitMode by rememberSaveable(key = "nav_merge_split_mode") {
+        mutableStateOf(MergeSplitMode.MERGE)
+    }
 
-    var showCompressPdf by remember { mutableStateOf(false) }
-    var showOcrScanner by remember { mutableStateOf(false) }
-    var showPdfSecurity by remember { mutableStateOf(false) }
-    var showSignPdf by remember { mutableStateOf(false) }
-    var showConvertHub by remember { mutableStateOf(false) }
+    var showCompressPdf by rememberSaveable(key = "nav_compress") { mutableStateOf(false) }
+    var showOcrScanner by rememberSaveable(key = "nav_ocr") { mutableStateOf(false) }
+    var showPdfSecurity by rememberSaveable(key = "nav_security") { mutableStateOf(false) }
+    var showSignPdf by rememberSaveable(key = "nav_sign") { mutableStateOf(false) }
+    var showConvertHub by rememberSaveable(key = "nav_convert_hub") { mutableStateOf(false) }
 
-    var showCreateMultiPagePdf by remember { mutableStateOf(false) }
-    var showCreatePdfDialog by remember { mutableStateOf(false) }
-    var newDocTitle by remember { mutableStateOf("") }
-    var newDocContent by remember { mutableStateOf("") }
+    var showCreateMultiPagePdf by rememberSaveable(key = "nav_creator") { mutableStateOf(false) }
+    var showCreatePdfDialog by rememberSaveable(key = "nav_create_dialog") { mutableStateOf(false) }
+    var newDocTitle by rememberSaveable(key = "nav_new_doc_title") { mutableStateOf("") }
+    var newDocContent by rememberSaveable(key = "nav_new_doc_content") { mutableStateOf("") }
 
     var comingSoonFeature by remember { mutableStateOf<QuickFeatureItem?>(null) }
 

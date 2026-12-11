@@ -95,6 +95,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -123,13 +124,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
-import com.example.engine.editor.DetectedPdfWord
 import com.example.engine.editor.EditorElement
 import com.example.engine.editor.ImageElement
 import com.example.engine.editor.ShapeElement
 import com.example.engine.editor.ShapeType
 import com.example.engine.editor.SignatureElement
 import com.example.engine.editor.TextElement
+import com.example.engine.editor.estimateWrappedTextHeightPt
+import com.example.engine.editor.localStrokesPt
+import com.example.engine.editor.normalizeSignatureStrokes
 import com.example.ui.components.UniversalResultDialog
 import java.io.File
 
@@ -142,7 +145,6 @@ fun PdfEditorScreen(
     onBackClick: () -> Unit,
     onOpenExportedPdf: (Uri, String) -> Unit
 ) {
-    BackHandler(onBack = onBackClick)
     val context = LocalContext.current
     val status by viewModel.status.collectAsStateWithLifecycle()
     val currentPage by viewModel.currentPage.collectAsStateWithLifecycle()
@@ -161,14 +163,14 @@ fun PdfEditorScreen(
     var showHighlightColorDialog by remember { mutableStateOf(false) }
     var inlineEditingText by remember { mutableStateOf(false) }
     var inlineEditError by remember { mutableStateOf<String?>(null) }
-    var pageSelectionInput by remember { mutableStateOf("1") }
-    var saveFileNameInput by remember { mutableStateOf("Edited_${documentName ?: "Document.pdf"}") }
+    var pageSelectionInput by rememberSaveable(key = "editor_page_selection") { mutableStateOf("1") }
+    var saveFileNameInput by rememberSaveable(key = "editor_save_name") { mutableStateOf("Edited_${documentName ?: "Document.pdf"}") }
 
     // Text Insertion / Edit Dialog State
     var showTextDialog by remember { mutableStateOf(false) }
     var isEditingExistingElement by remember { mutableStateOf(false) }
     var editingElementId by remember { mutableStateOf<String?>(null) }
-    var textInput by remember { mutableStateOf("") }
+    var textInput by rememberSaveable(key = "editor_text_input") { mutableStateOf("") }
     val inlineTextFocusRequester = remember { FocusRequester() }
     val softwareKeyboardController = LocalSoftwareKeyboardController.current
     LaunchedEffect(inlineEditingText) {
@@ -179,37 +181,49 @@ fun PdfEditorScreen(
             softwareKeyboardController?.hide()
         }
     }
-    var textSizePt by remember { mutableFloatStateOf(16f) }
-    var textColor by remember { mutableStateOf(0xFF000000) }
-    var textBgColor by remember { mutableStateOf<Long?>(null) }
-    var textBold by remember { mutableStateOf(false) }
-    var textItalic by remember { mutableStateOf(false) }
-    var textUnderline by remember { mutableStateOf(false) }
-    var textAlign by remember { mutableStateOf("LEFT") }
+    var textSizePt by rememberSaveable(key = "editor_text_size") { mutableFloatStateOf(16f) }
+    var textColor by rememberSaveable(key = "editor_text_color") { mutableStateOf(0xFF000000) }
+    var textBgColor by rememberSaveable(key = "editor_text_bg") { mutableStateOf<Long?>(null) }
+    var textBold by rememberSaveable(key = "editor_text_bold") { mutableStateOf(false) }
+    var textItalic by rememberSaveable(key = "editor_text_italic") { mutableStateOf(false) }
+    var textUnderline by rememberSaveable(key = "editor_text_underline") { mutableStateOf(false) }
+    var textAlign by rememberSaveable(key = "editor_text_align") { mutableStateOf("LEFT") }
     val inlineEditingElement = elementsMap[currentPage].orEmpty()
         .firstOrNull { it.id == editingElementId } as? TextElement
 
     // Shape Dialog State
     var showShapeDialog by remember { mutableStateOf(false) }
-    var selectedShapeType by remember { mutableStateOf(ShapeType.RECTANGLE) }
-    var shapeStrokeColor by remember { mutableStateOf(0xFF0F3B66) }
-    var shapeFillColor by remember { mutableStateOf<Long?>(null) }
+    var selectedShapeType by rememberSaveable(key = "editor_shape_type") { mutableStateOf(ShapeType.RECTANGLE) }
+    var shapeStrokeColor by rememberSaveable(key = "editor_shape_stroke") { mutableStateOf(0xFF0F3B66) }
+    var shapeFillColor by rememberSaveable(key = "editor_shape_fill") { mutableStateOf<Long?>(null) }
 
     // Signature Dialog State
     var showSignatureDialog by remember { mutableStateOf(false) }
-    var signaturePoints by remember { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
-    var signatureInkColor by remember { mutableStateOf(0xFF0F3B66) }
+    // Strokes are kept separate (pen lifts) and normalized on insert.
+    var signatureStrokes by remember { mutableStateOf<List<List<Pair<Float, Float>>>>(emptyList()) }
+    var activeSignatureStroke by remember { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
+    var signatureInkColor by rememberSaveable(key = "editor_signature_ink") { mutableStateOf(0xFF0F3B66) }
 
     // Freehand Pen Tool State
     var penStrokePoints = remember { mutableStateListOf<Pair<Float, Float>>() }
 
     // Canvas Zoom & Pan State
-    var zoomScale by remember { mutableFloatStateOf(1.0f) }
-    var panOffsetX by remember { mutableFloatStateOf(0f) }
-    var panOffsetY by remember { mutableFloatStateOf(0f) }
+    var zoomScale by rememberSaveable(key = "editor_zoom") { mutableFloatStateOf(1.0f) }
+    var panOffsetX by rememberSaveable(key = "editor_pan_x") { mutableFloatStateOf(0f) }
+    var panOffsetY by rememberSaveable(key = "editor_pan_y") { mutableFloatStateOf(0f) }
 
     // Disallow background panning while an element is being actively dragged/resized
     var isElementInteractionActive by remember { mutableStateOf(false) }
+
+    var showDiscardConfirmDialog by remember { mutableStateOf(false) }
+    fun requestBack() {
+        if (viewModel.hasUnsavedChanges()) {
+            showDiscardConfirmDialog = true
+        } else {
+            onBackClick()
+        }
+    }
+    BackHandler(onBack = ::requestBack)
 
     // Image Picker for inserting photos
     val pickImageLauncher = rememberLauncherForActivityResult(
@@ -251,7 +265,7 @@ fun PdfEditorScreen(
                 ),
                 navigationIcon = {
                     IconButton(
-                        onClick = onBackClick,
+                        onClick = ::requestBack,
                         modifier = Modifier.testTag("editor_back_button")
                     ) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -783,32 +797,71 @@ fun PdfEditorScreen(
                                             if (interactionMode != EditorInteractionMode.PAGE_NAV) {
                                                 detectTapGestures(
                                                     onTap = { offset ->
-                                                        val tappedWord = viewModel.onTapAtPoint(
-                                                            offset.x / pxPerPt,
-                                                            offset.y / pxPerPt
-                                                        )
-                                                        if (tappedWord != null &&
-                                                            interactionMode in setOf(
+                                                        if (interactionMode in setOf(
                                                                 EditorInteractionMode.SELECT,
                                                                 EditorInteractionMode.TEXT_EDIT
                                                             )
                                                         ) {
-                                                            // A single tap opens the editor at the detected word.
-                                                            isEditingExistingElement = false
-                                                            editingElementId = null
-                                                            val wordsForInlineEdit = viewModel.selectedWords.value.ifEmpty { listOf(tappedWord) }
-                                                            textInput = wordsForInlineEdit.joinToString(" ") { it.text }
-                                                            val firstSelectedWord = wordsForInlineEdit.first()
-                                                            textSizePt = firstSelectedWord.fontSizePt
-                                                            textColor = firstSelectedWord.textColor
-                                                            textBgColor = null
-                                                            textBold = firstSelectedWord.isBold
-                                                            textItalic = firstSelectedWord.isItalic
-                                                            textUnderline = false
-                                                            textAlign = "LEFT"
-                                                            inlineEditError = null
-                                                            inlineEditingText = true
-                                                            showTextDialog = false
+                                                            // A single tap opens the whole
+                                                            // paragraph/line block for
+                                                            // Word-like editing: the full
+                                                            // block text with its dominant
+                                                            // formatting, reflowing inside
+                                                            // the block on save. Long-press
+                                                            // + tap still selects a precise
+                                                            // word range.
+                                                            // A pending long-press range takes
+                                                            // precedence: this tap completes the
+                                                            // precise word-range selection instead
+                                                            // of opening the paragraph block.
+                                                            if (viewModel.hasPendingWordRangeSelection()) {
+                                                                val tapped = viewModel.onTapAtPoint(
+                                                                    offset.x / pxPerPt,
+                                                                    offset.y / pxPerPt
+                                                                )
+                                                                if (tapped != null) {
+                                                                    val rangeWords = viewModel.selectedWords.value
+                                                                    isEditingExistingElement = false
+                                                                    editingElementId = null
+                                                                    textInput = rangeWords.joinToString(" ") { it.text }
+                                                                    val first = rangeWords.firstOrNull() ?: tapped
+                                                                    textSizePt = first.fontSizePt
+                                                                    textColor = first.textColor
+                                                                    textBgColor = null
+                                                                    textBold = first.isBold
+                                                                    textItalic = first.isItalic
+                                                                    textUnderline = false
+                                                                    textAlign = "LEFT"
+                                                                    inlineEditError = null
+                                                                    inlineEditingText = true
+                                                                    showTextDialog = false
+                                                                }
+                                                            } else {
+                                                            val paragraph = viewModel.selectParagraphAtPoint(
+                                                                offset.x / pxPerPt,
+                                                                offset.y / pxPerPt
+                                                            )
+                                                            if (paragraph != null) {
+                                                                isEditingExistingElement = false
+                                                                editingElementId = null
+                                                                textInput = paragraph.text
+                                                                textSizePt = paragraph.fontSizePt
+                                                                textColor = paragraph.textColor
+                                                                textBgColor = null
+                                                                textBold = paragraph.isBold
+                                                                textItalic = paragraph.isItalic
+                                                                textUnderline = false
+                                                                textAlign = "LEFT"
+                                                                inlineEditError = null
+                                                                inlineEditingText = true
+                                                                showTextDialog = false
+                                                            }
+                                                            }
+                                                        } else {
+                                                            viewModel.onTapAtPoint(
+                                                                offset.x / pxPerPt,
+                                                                offset.y / pxPerPt
+                                                            )
                                                         }
                                                     },
                                                     onDoubleTap = {
@@ -963,10 +1016,14 @@ fun PdfEditorScreen(
                                             BasicTextField(
                                                 value = textInput,
                                                 onValueChange = { textInput = it },
-                                                singleLine = true,
+                                                // Paragraph editing: multiline so added text
+                                                // wraps/reflows in the block; clearing deletes it.
+                                                singleLine = false,
+                                                minLines = 1,
+                                                maxLines = 8,
                                                 textStyle = MaterialTheme.typography.bodyMedium.copy(
                                                     color = Color(textColor),
-                                                    fontSize = textSizePt.sp,
+                                                    fontSize = (textSizePt * pxPerPt / density.density).sp,
                                                     fontWeight = if (textBold) FontWeight.Bold else FontWeight.Normal,
                                                     fontStyle = if (textItalic) FontStyle.Italic else FontStyle.Normal
                                                 ),
@@ -1020,6 +1077,10 @@ fun PdfEditorScreen(
                                                                 newText = textInput,
                                                                 fontSizePt = textSizePt,
                                                                 textColor = textColor,
+                                                                isBold = textBold,
+                                                                isItalic = textItalic,
+                                                                isUnderline = textUnderline,
+                                                                textAlign = textAlign,
                                                                 onComplete = { success, message ->
                                                                     if (success) {
                                                                         inlineEditingText = false
@@ -1032,10 +1093,16 @@ fun PdfEditorScreen(
                                                             )
                                                         }
                                                     },
-                                                    enabled = textInput.isNotBlank() && status !is EditorUiStatus.Exporting,
+                                                    // Empty text deletes the selected block.
+                                                    enabled = status !is EditorUiStatus.Exporting,
                                                     modifier = Modifier.width(72.dp).testTag("pdf_inline_text_save"),
                                                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
-                                                ) { Text(if (status is EditorUiStatus.Exporting) "Saving…" else "Save", maxLines = 1, softWrap = false) }
+                                                ) { Text(
+                                                    if (status is EditorUiStatus.Exporting) "Saving…"
+                                                    else if (textInput.isEmpty() && selectedWords.isNotEmpty()) "Delete"
+                                                    else "Save",
+                                                    maxLines = 1, softWrap = false
+                                                ) }
                                             }
                                         }
                                     }
@@ -1112,7 +1179,7 @@ fun PdfEditorScreen(
                                                                 val w = (maxX - minX).coerceAtLeast(10f)
                                                                 val h = (maxY - minY).coerceAtLeast(10f)
 
-                                                                val normalized = penStrokePoints.map { Pair(it.first - minX, it.second - minY) }
+                                                                val (normalized, strokeStarts, _) = normalizeSignatureStrokes(listOf(penStrokePoints.toList()))
                                                                 val signatureElem = SignatureElement(
                                                                     pageIndex = currentPage,
                                                                     x = minX,
@@ -1120,6 +1187,8 @@ fun PdfEditorScreen(
                                                                     width = w,
                                                                     height = h,
                                                                     pathPoints = normalized,
+                                                                    pathPointsNormalized = true,
+                                                                    strokeStartIndices = strokeStarts,
                                                                     inkColor = 0xFF0F3B66,
                                                                     inkWidthPt = 3f
                                                                 )
@@ -1330,7 +1399,7 @@ fun PdfEditorScreen(
                 ) {
                     if (selectedWords.isNotEmpty() && !isEditingExistingElement) {
                         Text(
-                            "The selected area will be covered with a white editable text overlay. The original PDF page remains intact, and you can edit or move the replacement afterward.",
+                            "The selected paragraph text is replaced in the PDF and reflows inside its block, keeping the original formatting. Clearing the text deletes the block. Scanned (OCR) text is reconstructed over its local background and the document is flattened.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1486,8 +1555,14 @@ fun PdfEditorScreen(
                                 pageIndex = currentPage,
                                 x = 70f,
                                 y = 140f,
-                                width = maxOf(140f, textInput.length * textSizePt * 0.65f),
-                                height = textSizePt + 16f,
+                                width = maxOf(140f, textInput.length * textSizePt * 0.65f)
+                                    .coerceAtMost((pageDimensions.first - 140f).coerceAtLeast(140f)),
+                                height = estimateWrappedTextHeightPt(
+                                    textInput,
+                                    maxOf(140f, textInput.length * textSizePt * 0.65f)
+                                        .coerceAtMost((pageDimensions.first - 140f).coerceAtLeast(140f)),
+                                    textSizePt
+                                ) + 4f,
                                 text = textInput,
                                 fontSizePt = textSizePt,
                                 textColor = textColor,
@@ -1501,7 +1576,8 @@ fun PdfEditorScreen(
                         }
                         showTextDialog = false
                     },
-                    enabled = textInput.isNotBlank(),
+                    // Empty text deletes the selected block / clears the element.
+                    enabled = textInput.isNotBlank() || selectedWords.isNotEmpty() || isEditingExistingElement,
                     modifier = Modifier.testTag("apply_text_button")
                 ) {
                     Text(if (isEditingExistingElement) "Save Changes" else if (selectedWords.isNotEmpty()) "Replace Text" else "Insert Text")
@@ -1596,50 +1672,56 @@ fun PdfEditorScreen(
                             .pointerInput(Unit) {
                                 detectDragGestures(
                                     onDragStart = { offset ->
-                                        signaturePoints = signaturePoints + Pair(offset.x, offset.y)
+                                        activeSignatureStroke = listOf(Pair(offset.x, offset.y))
                                     },
                                     onDrag = { change, _ ->
-                                        signaturePoints = signaturePoints + Pair(change.position.x, change.position.y)
+                                        activeSignatureStroke =
+                                            activeSignatureStroke + Pair(change.position.x, change.position.y)
+                                    },
+                                    onDragEnd = {
+                                        if (activeSignatureStroke.isNotEmpty()) {
+                                            signatureStrokes = signatureStrokes + listOf(activeSignatureStroke)
+                                            activeSignatureStroke = emptyList()
+                                        }
                                     }
                                 )
                             }
                     ) {
                         Canvas(modifier = Modifier.fillMaxSize()) {
-                            if (signaturePoints.size > 1) {
-                                val path = Path().apply {
-                                    moveTo(signaturePoints[0].first, signaturePoints[0].second)
-                                    for (i in 1 until signaturePoints.size) {
-                                        lineTo(signaturePoints[i].first, signaturePoints[i].second)
+                            for (stroke in signatureStrokes + listOf(activeSignatureStroke)) {
+                                if (stroke.size > 1) {
+                                    val path = Path().apply {
+                                        moveTo(stroke[0].first, stroke[0].second)
+                                        for (i in 1 until stroke.size) {
+                                            lineTo(stroke[i].first, stroke[i].second)
+                                        }
                                     }
+                                    drawPath(path, Color(signatureInkColor), style = Stroke(width = 4f))
+                                } else if (stroke.size == 1) {
+                                    drawCircle(
+                                        Color(signatureInkColor), radius = 2f,
+                                        center = Offset(stroke[0].first, stroke[0].second)
+                                    )
                                 }
-                                drawPath(path, Color(signatureInkColor), style = Stroke(width = 4f))
                             }
                         }
                     }
                     Spacer(modifier = Modifier.height(8.dp))
-                    TextButton(onClick = { signaturePoints = emptyList() }) { Text("Clear Canvas") }
+                    TextButton(onClick = { signatureStrokes = emptyList(); activeSignatureStroke = emptyList() }) { Text("Clear Canvas") }
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        if (signaturePoints.isNotEmpty()) {
-                            val minX = signaturePoints.minOf { it.first }
-                            val maxX = signaturePoints.maxOf { it.first }
-                            val minY = signaturePoints.minOf { it.second }
-                            val maxY = signaturePoints.maxOf { it.second }
-                            val rawW = (maxX - minX).coerceAtLeast(10f)
-                            val rawH = (maxY - minY).coerceAtLeast(10f)
-
+                        val allStrokes = signatureStrokes +
+                            listOfNotNull(activeSignatureStroke.takeIf { it.isNotEmpty() })
+                        if (allStrokes.isNotEmpty()) {
+                            val (normalizedPts, strokeStarts, rawSize) =
+                                normalizeSignatureStrokes(allStrokes)
                             val targetW = 140f
-                            val targetH = (targetW * (rawH / rawW)).coerceIn(40f, 100f)
-
-                            val normalizedPts = signaturePoints.map { pt ->
-                                Pair(
-                                    ((pt.first - minX) / rawW) * targetW,
-                                    ((pt.second - minY) / rawH) * targetH
-                                )
-                            }
+                            val targetH = if (rawSize.first > 0f) {
+                                (targetW * rawSize.second / rawSize.first).coerceIn(40f, 100f)
+                            } else 60f
 
                             val signatureElem = SignatureElement(
                                 pageIndex = currentPage,
@@ -1648,13 +1730,15 @@ fun PdfEditorScreen(
                                 width = targetW,
                                 height = targetH,
                                 pathPoints = normalizedPts,
+                                pathPointsNormalized = true,
+                                strokeStartIndices = strokeStarts,
                                 inkColor = signatureInkColor
                             )
                             viewModel.addElement(signatureElem)
                         }
                         showSignatureDialog = false
                     },
-                    enabled = signaturePoints.isNotEmpty()
+                    enabled = signatureStrokes.isNotEmpty() || activeSignatureStroke.isNotEmpty()
                 ) {
                     Text("Insert Signature")
                 }
@@ -1756,6 +1840,56 @@ fun PdfEditorScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showPageOperationsDialog = false }) { Text("Close") }
+            }
+        )
+    }
+
+    // Discard confirmation for unsaved edits. Overlay elements are also
+    // autosaved as a draft, so "Keep draft" exits without losing them.
+    if (showDiscardConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiscardConfirmDialog = false },
+            title = { Text("Unsaved changes", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "You have edits that have not been exported. Added objects " +
+                        "are autosaved as a draft for this document; page and " +
+                        "text edits are only kept by exporting."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDiscardConfirmDialog = false
+                        showSaveDialog = true
+                    },
+                    modifier = Modifier.testTag("editor_export_before_exit_button")
+                ) {
+                    Text("Export first")
+                }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(
+                        onClick = {
+                            showDiscardConfirmDialog = false
+                            viewModel.discardUnsavedChanges()
+                            onBackClick()
+                        },
+                        modifier = Modifier.testTag("editor_discard_exit_button")
+                    ) {
+                        Text("Discard", color = MaterialTheme.colorScheme.error)
+                    }
+                    TextButton(
+                        onClick = {
+                            showDiscardConfirmDialog = false
+                            onBackClick()
+                        },
+                        modifier = Modifier.testTag("editor_keep_draft_exit_button")
+                    ) {
+                        Text("Keep draft & exit")
+                    }
+                }
             }
         )
     }
@@ -1879,14 +2013,17 @@ private fun EditorElementView(
     ) {
         when (element) {
             is TextElement -> {
-                val scaledFontSizeSp = (element.fontSizePt * pxPerPt * 0.75f).sp
+                // sp are density-scaled: glyph px = fontSizePt * pxPerPt, so
+                // sp = pt * pxPerPt / density. The old fixed 0.75 factor made
+                // preview text wrap earlier than the exported PDF.
+                val scaledFontSizeSp = (element.fontSizePt * pxPerPt / density.density).sp
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .let {
                             if (element.backgroundColor != null) it.background(Color(element.backgroundColor!!)) else it
                         }
-                        .padding(2.dp)
+                        .padding(with(density) { (2f * pxPerPt).toDp() })
                 ) {
                     Text(
                         text = element.text,
@@ -1924,11 +2061,11 @@ private fun EditorElementView(
                             drawRect(shapeColor, style = Stroke(width = strokeW))
                         }
                         ShapeType.CIRCLE -> {
-                            val r = minOf(size.width, size.height) / 2f
+                            // Circle/Oval inscribed in the box, as exported.
                             if (element.fillColor != null) {
-                                drawCircle(Color(element.fillColor!!), radius = r)
+                                drawOval(Color(element.fillColor!!))
                             }
-                            drawCircle(shapeColor, radius = r, style = Stroke(width = strokeW))
+                            drawOval(shapeColor, style = Stroke(width = strokeW))
                         }
                         ShapeType.LINE -> {
                             drawLine(shapeColor, Offset(0f, 0f), Offset(size.width, size.height), strokeWidth = strokeW)
@@ -1964,13 +2101,20 @@ private fun EditorElementView(
             }
             is SignatureElement -> {
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    if (element.pathPoints.size > 1) {
+                    // Normalized strokes scale with the element box on resize.
+                    for (stroke in element.localStrokesPt()) {
+                        if (stroke.size == 1) {
+                            drawCircle(
+                                Color(element.inkColor),
+                                radius = element.inkWidthPt * pxPerPt / 2f,
+                                center = Offset(stroke.first().first * pxPerPt, stroke.first().second * pxPerPt)
+                            )
+                            continue
+                        }
                         val path = Path().apply {
-                            val first = element.pathPoints[0]
-                            moveTo(first.first * pxPerPt, first.second * pxPerPt)
-                            for (i in 1 until element.pathPoints.size) {
-                                val pt = element.pathPoints[i]
-                                lineTo(pt.first * pxPerPt, pt.second * pxPerPt)
+                            moveTo(stroke[0].first * pxPerPt, stroke[0].second * pxPerPt)
+                            for (i in 1 until stroke.size) {
+                                lineTo(stroke[i].first * pxPerPt, stroke[i].second * pxPerPt)
                             }
                         }
                         drawPath(path, Color(element.inkColor), style = Stroke(width = element.inkWidthPt * pxPerPt))

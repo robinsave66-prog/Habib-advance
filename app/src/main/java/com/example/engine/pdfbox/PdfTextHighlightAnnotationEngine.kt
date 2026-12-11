@@ -147,6 +147,8 @@ class PdfTextHighlightAnnotationEngine(private val context: Context) {
         }
         highlightsByPage.toSortedMap().forEach { (pageIndex, highlights) ->
             val page = document.getPage(pageIndex)
+            // Mutable: annotations added below join this list so duplicate
+            // editor entries in the same call cannot duplicate a highlight.
             val existing = page.cosObject.getCOSArray(COSName.ANNOTS)
                 ?.let { array ->
                     (0 until array.size()).mapNotNull { array.getObject(it) as? COSDictionary }
@@ -154,7 +156,7 @@ class PdfTextHighlightAnnotationEngine(private val context: Context) {
                             it.getNameAsString(COSName.SUBTYPE) ==
                                 PDAnnotationTextMarkup.SUB_TYPE_HIGHLIGHT
                         }
-                }.orEmpty()
+                }.orEmpty().toMutableList()
             highlights.forEach { highlight ->
                 require(highlight.pageIndex == pageIndex)
                 // Merge, do not duplicate a highlight already present in the PDF.
@@ -201,6 +203,7 @@ class PdfTextHighlightAnnotationEngine(private val context: Context) {
                     setPrinted(true)
                 }
                 page.annotations.add(annotation)
+                existing += annotation.cosObject
             }
         }
     }

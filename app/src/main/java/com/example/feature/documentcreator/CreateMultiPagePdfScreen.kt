@@ -71,6 +71,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -80,6 +81,8 @@ import androidx.compose.runtime.toMutableStateList
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -98,6 +101,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -105,14 +109,19 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.core.state.ColorSaver
 import com.example.engine.editor.EditorElement
 import com.example.engine.editor.ImageElement
 import com.example.engine.editor.ShapeElement
 import com.example.engine.editor.ShapeType
 import com.example.engine.editor.SignatureElement
 import com.example.engine.editor.TextElement
+import com.example.engine.editor.localStrokesPt
+import com.example.engine.editor.normalizeSignatureStrokes
 import com.example.ui.components.UniversalResultDialog
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -143,40 +152,63 @@ fun CreateMultiPagePdfScreen(
     onOpenPdf: (Uri, String) -> Unit,
     onRegisterGeneratedFile: (Uri, String) -> Unit
 ) {
-    BackHandler(onBack = onBackClick)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    // Draft autosave: restored synchronously on entry so the first
+    // composition already shows the recovered document. The draft file is
+    // cleared on successful export or explicit discard (see below).
+    val draftFile = remember { CreatorDraftStore.draftFile(context.filesDir) }
+    val restoredDraft = remember { CreatorDraftStore.load(draftFile) }
+
     // Document Setup States
-    var docTitle by remember { mutableStateOf("New_Document_${System.currentTimeMillis() % 10000}") }
-    var standardSize by remember { mutableStateOf(PageStandardSize.A4) }
-    var orientation by remember { mutableStateOf(PageOrientation.PORTRAIT) }
-    var margins by remember { mutableStateOf(PageMargins.NORMAL) }
-    var pageBgColor by remember { mutableStateOf(Color.White) }
+    var docTitle by rememberSaveable(key = "creator_title") {
+        mutableStateOf(restoredDraft?.title ?: "New_Document_${System.currentTimeMillis() % 10000}")
+    }
+    var standardSize by rememberSaveable(key = "creator_page_size") {
+        mutableStateOf(restoredDraft?.standardSize ?: PageStandardSize.A4)
+    }
+    var orientation by rememberSaveable(key = "creator_orientation") {
+        mutableStateOf(restoredDraft?.orientation ?: PageOrientation.PORTRAIT)
+    }
+    var margins by rememberSaveable(key = "creator_margins") {
+        mutableStateOf(restoredDraft?.margins ?: PageMargins.NORMAL)
+    }
+    var pageBgColor by remember {
+        mutableStateOf(restoredDraft?.let { Color(it.pageBgColorArgb) } ?: Color.White)
+    }
 
     val baseWidth = if (orientation == PageOrientation.PORTRAIT) standardSize.widthPt else standardSize.heightPt
     val baseHeight = if (orientation == PageOrientation.PORTRAIT) standardSize.heightPt else standardSize.widthPt
 
     // Multi-page state
-    var totalPages by remember { mutableIntStateOf(1) }
-    var currentPageIndex by remember { mutableIntStateOf(0) } // 0-based
+    var totalPages by rememberSaveable(key = "creator_total_pages") {
+        mutableIntStateOf(restoredDraft?.totalPages ?: 1)
+    }
+    var currentPageIndex by rememberSaveable(key = "creator_current_page") {
+        mutableIntStateOf(restoredDraft?.currentPageIndex ?: 0)
+    } // 0-based
 
-    // Per-page vector elements map
+    // Per-page vector elements map (seeded from the autosaved draft)
     val pageElementsMap = remember {
         mutableStateMapOf<Int, MutableList<EditorElement>>().apply {
-            put(0, mutableStateListOf())
+            val restored = restoredDraft?.elementsByPage.orEmpty()
+            for (page in 0 until (restoredDraft?.totalPages ?: 1)) {
+                put(page, restored[page].orEmpty().toMutableStateList())
+            }
+            if (isEmpty()) put(0, mutableStateListOf())
         }
     }
 
     // Image Bitmap preview cache
     val imagePreviewCache = remember { mutableStateMapOf<String, Bitmap>() }
 
-    var selectedElementId by remember { mutableStateOf<String?>(null) }
+    var selectedElementId by rememberSaveable(key = "creator_selected_element") { mutableStateOf<String?>(null) }
 
     // Canvas Zoom & Pan
-    var zoomScale by remember { mutableFloatStateOf(1.0f) }
-    var panOffsetX by remember { mutableFloatStateOf(0f) }
-    var panOffsetY by remember { mutableFloatStateOf(0f) }
+    var zoomScale by rememberSaveable(key = "creator_zoom") { mutableFloatStateOf(1.0f) }
+    var panOffsetX by rememberSaveable(key = "creator_pan_x") { mutableFloatStateOf(0f) }
+    var panOffsetY by rememberSaveable(key = "creator_pan_y") { mutableFloatStateOf(0f) }
 
     // Sheet / Dialog states
     var showPageSettingsSheet by remember { mutableStateOf(false) }
@@ -188,12 +220,68 @@ fun CreateMultiPagePdfScreen(
     var exportedFileResult by remember { mutableStateOf<File?>(null) }
 
     // Text editing inputs
-    var newTextValue by remember { mutableStateOf("") }
-    var newTextFontSize by remember { mutableFloatStateOf(16f) }
-    var newTextColor by remember { mutableStateOf(Color(0xFF0F3B66)) }
-    var newTextBgColor by remember { mutableStateOf(Color.Transparent) }
-    var newTextBold by remember { mutableStateOf(false) }
-    var newTextItalic by remember { mutableStateOf(false) }
+    var newTextValue by rememberSaveable(key = "creator_new_text") { mutableStateOf("") }
+    var newTextFontSize by rememberSaveable(key = "creator_new_text_size") { mutableFloatStateOf(16f) }
+    var newTextColor by rememberSaveable(key = "creator_new_text_color", saver = ColorSaver) { mutableStateOf(Color(0xFF0F3B66)) }
+    var newTextBgColor by rememberSaveable(key = "creator_new_text_bg", saver = ColorSaver) { mutableStateOf(Color.Transparent) }
+    var newTextBold by rememberSaveable(key = "creator_new_text_bold") { mutableStateOf(false) }
+    var newTextItalic by rememberSaveable(key = "creator_new_text_italic") { mutableStateOf(false) }
+
+    var showExitConfirmDialog by remember { mutableStateOf(false) }
+    val hasUnsavedContent = totalPages > 1 ||
+        pageElementsMap.values.any { it.isNotEmpty() }
+
+    fun clearDraftAndImages() {
+        // Synchronous: the composition (and its coroutine scope) is about
+        // to be disposed by onBackClick, which could cancel an async delete.
+        CreatorDraftStore.clear(draftFile)
+        runCatching { File(context.filesDir, "creator_images").deleteRecursively() }
+    }
+
+    fun requestBack() {
+        if (hasUnsavedContent) {
+            showExitConfirmDialog = true
+        } else {
+            clearDraftAndImages()
+            onBackClick()
+        }
+    }
+    BackHandler(onBack = ::requestBack)
+
+    // Autosave the draft (debounced) whenever document state changes.
+    // snapshotFlow reads every element, so drags/resizes/text edits all
+    // schedule a save; collectLatest collapses bursts into one write.
+    LaunchedEffect(Unit) {
+        snapshotFlow {
+            CreatorDraft(
+                title = docTitle,
+                standardSize = standardSize,
+                orientation = orientation,
+                margins = margins,
+                pageBgColorArgb = pageBgColor.toArgb().toLong() and 0xFFFFFFFFL,
+                totalPages = totalPages,
+                currentPageIndex = currentPageIndex,
+                elementsByPage = pageElementsMap.mapValues { it.value.toList() },
+                savedAtMillis = System.currentTimeMillis()
+            )
+        }.collectLatest { draft ->
+            delay(350)
+            withContext(Dispatchers.IO) { CreatorDraftStore.save(draftFile, draft) }
+        }
+    }
+
+    // Rehydrate image previews for elements restored from the draft.
+    LaunchedEffect(Unit) {
+        val restoredImages = pageElementsMap.values.flatten()
+            .filterIsInstance<ImageElement>()
+        for (image in restoredImages) {
+            if (imagePreviewCache[image.id] == null) {
+                loadBitmapFromUri(context, Uri.parse(image.imageUri))?.let { bitmap ->
+                    imagePreviewCache[image.id] = bitmap
+                }
+            }
+        }
+    }
 
     // Image Picker Launcher
     val pickImageLauncher = rememberLauncherForActivityResult(
@@ -205,6 +293,11 @@ fun CreateMultiPagePdfScreen(
                 if (bitmap != null) {
                     val elemId = UUID.randomUUID().toString()
                     imagePreviewCache[elemId] = bitmap
+                    // Copy into internal storage: the photo-picker grant is
+                    // temporary, so a draft restored after process death
+                    // could not reopen the original URI.
+                    val storedImageUri = copyImageToInternalStorage(context, uri, elemId)
+                        ?: uri.toString()
                     val pageElements = pageElementsMap.getOrPut(currentPageIndex) { mutableStateListOf() }
                     val imageElem = ImageElement(
                         id = elemId,
@@ -213,7 +306,7 @@ fun CreateMultiPagePdfScreen(
                         y = margins.marginPt + 20f,
                         width = 180f,
                         height = 180f * (bitmap.height.toFloat() / bitmap.width.toFloat()).coerceIn(0.3f, 3f),
-                        imageUri = uri.toString()
+                        imageUri = storedImageUri
                     )
                     pageElements.add(imageElem)
                     selectedElementId = imageElem.id
@@ -233,7 +326,7 @@ fun CreateMultiPagePdfScreen(
                 ),
                 navigationIcon = {
                     IconButton(
-                        onClick = onBackClick,
+                        onClick = ::requestBack,
                         modifier = Modifier.testTag("create_multipage_back_button")
                     ) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -496,6 +589,24 @@ fun CreateMultiPagePdfScreen(
                                         zoomScale = (zoomScale * zoom).coerceIn(0.8f, 3.5f)
                                     }
                                 }
+                                // Two-finger pan: follow the centroid so a zoomed
+                                // page can be moved; clamp so the page cannot be
+                                // lost off-screen. Pan is meaningless unzoomed.
+                                val centroidDeltaX =
+                                    ((first.position.x + second.position.x) -
+                                        (first.previousPosition.x + second.previousPosition.x)) / 2f
+                                val centroidDeltaY =
+                                    ((first.position.y + second.position.y) -
+                                        (first.previousPosition.y + second.previousPosition.y)) / 2f
+                                if (zoomScale > 1f) {
+                                    val maxPanX = (size.width * (zoomScale - 1f) / 2f).coerceAtLeast(0f)
+                                    val maxPanY = (size.height * (zoomScale - 1f) / 2f).coerceAtLeast(0f)
+                                    panOffsetX = (panOffsetX + centroidDeltaX).coerceIn(-maxPanX, maxPanX)
+                                    panOffsetY = (panOffsetY + centroidDeltaY).coerceIn(-maxPanY, maxPanY)
+                                } else {
+                                    panOffsetX = 0f
+                                    panOffsetY = 0f
+                                }
                                 pressed.forEach { change ->
                                     if (change.positionChanged()) change.consume()
                                 }
@@ -529,6 +640,15 @@ fun CreateMultiPagePdfScreen(
             val fittedPageHeight = fittedPageWidth / pageRatio
 
             val scaleFactor = fittedPageWidth / baseWidth.toFloat()
+            // Pointer/Canvas coordinates are pixels, element geometry is PDF
+            // points, and scaleFactor is dp-per-point: converting between
+            // them needs the display density. Without it, offsets were placed
+            // density-times too close to the corner and drags moved elements
+            // density-times faster than the finger. (Pointer deltas inside the
+            // graphicsLayer-scaled page are already in unzoomed local pixels,
+            // so zoom does not enter this conversion.)
+            val density = LocalDensity.current
+            val pxPerPt = scaleFactor * density.density
 
             // Page Canvas Container
             Box(
@@ -564,8 +684,8 @@ fun CreateMultiPagePdfScreen(
                         modifier = Modifier
                             .offset {
                                 IntOffset(
-                                    (element.x * scaleFactor).roundToInt(),
-                                    (element.y * scaleFactor).roundToInt()
+                                    (element.x * pxPerPt).roundToInt(),
+                                    (element.y * pxPerPt).roundToInt()
                                 )
                             }
                             .width((element.width * scaleFactor).dp)
@@ -580,7 +700,7 @@ fun CreateMultiPagePdfScreen(
                                     selectedElementId = element.id
                                 }
                             }
-                            .pointerInput(element.id, scaleFactor) {
+                            .pointerInput(element.id, pxPerPt) {
                                 detectDragGestures(
                                     onDragStart = {
                                         selectedElementId = element.id
@@ -591,8 +711,8 @@ fun CreateMultiPagePdfScreen(
                                         val idx = list.indexOfFirst { it.id == element.id }
                                         if (idx != -1) {
                                             val cur = list[idx]
-                                            val newX = (cur.x + dragAmount.x / scaleFactor).coerceIn(0f, baseWidth.toFloat() - cur.width)
-                                            val newY = (cur.y + dragAmount.y / scaleFactor).coerceIn(0f, baseHeight.toFloat() - cur.height)
+                                            val newX = (cur.x + dragAmount.x / pxPerPt).coerceIn(0f, (baseWidth.toFloat() - cur.width).coerceAtLeast(0f))
+                                            val newY = (cur.y + dragAmount.y / pxPerPt).coerceIn(0f, (baseHeight.toFloat() - cur.height).coerceAtLeast(0f))
                                             list[idx] = cur.copyWithPosition(newX, newY)
                                         }
                                     }
@@ -605,7 +725,7 @@ fun CreateMultiPagePdfScreen(
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .background(element.backgroundColor?.let { Color(it) } ?: Color.Transparent)
-                                        .padding(2.dp)
+                                        .padding((2f * scaleFactor).dp)
                                 ) {
                                     Text(
                                         text = element.text,
@@ -650,14 +770,14 @@ fun CreateMultiPagePdfScreen(
                                             if (element.fillColor != null) drawRect(color = fillCol)
                                             drawRect(
                                                 color = strokeCol,
-                                                style = Stroke(width = element.strokeWidthPt * scaleFactor)
+                                                style = Stroke(width = element.strokeWidthPt * pxPerPt)
                                             )
                                         }
                                         ShapeType.CIRCLE -> {
                                             if (element.fillColor != null) drawOval(color = fillCol)
                                             drawOval(
                                                 color = strokeCol,
-                                                style = Stroke(width = element.strokeWidthPt * scaleFactor)
+                                                style = Stroke(width = element.strokeWidthPt * pxPerPt)
                                             )
                                         }
                                         ShapeType.LINE, ShapeType.ARROW -> {
@@ -665,7 +785,7 @@ fun CreateMultiPagePdfScreen(
                                                 color = strokeCol,
                                                 start = Offset(0f, size.height / 2f),
                                                 end = Offset(size.width, size.height / 2f),
-                                                strokeWidth = element.strokeWidthPt * scaleFactor
+                                                strokeWidth = element.strokeWidthPt * pxPerPt
                                             )
                                         }
                                     }
@@ -674,18 +794,28 @@ fun CreateMultiPagePdfScreen(
 
                             is SignatureElement -> {
                                 Canvas(modifier = Modifier.fillMaxSize()) {
-                                    if (element.pathPoints.size > 1) {
+                                    // Normalized strokes scale with the element box.
+                                    for (stroke in element.localStrokesPt()) {
+                                        if (stroke.size == 1) {
+                                            drawCircle(
+                                                color = Color(element.inkColor),
+                                                radius = element.inkWidthPt * pxPerPt / 2f,
+                                                center = Offset(
+                                                    stroke.first().first * pxPerPt,
+                                                    stroke.first().second * pxPerPt
+                                                )
+                                            )
+                                            continue
+                                        }
                                         val path = Path()
-                                        val first = element.pathPoints.first()
-                                        path.moveTo(first.first * scaleFactor, first.second * scaleFactor)
-                                        for (i in 1 until element.pathPoints.size) {
-                                            val pt = element.pathPoints[i]
-                                            path.lineTo(pt.first * scaleFactor, pt.second * scaleFactor)
+                                        path.moveTo(stroke.first().first * pxPerPt, stroke.first().second * pxPerPt)
+                                        for (i in 1 until stroke.size) {
+                                            path.lineTo(stroke[i].first * pxPerPt, stroke[i].second * pxPerPt)
                                         }
                                         drawPath(
                                             path = path,
                                             color = Color(element.inkColor),
-                                            style = Stroke(width = element.inkWidthPt * scaleFactor, cap = StrokeCap.Round)
+                                            style = Stroke(width = element.inkWidthPt * pxPerPt, cap = StrokeCap.Round)
                                         )
                                     }
                                 }
@@ -701,7 +831,7 @@ fun CreateMultiPagePdfScreen(
                                     .offset(4.dp, 4.dp)
                                     .background(MaterialTheme.colorScheme.primary, CircleShape)
                                     .border(1.dp, Color.White, CircleShape)
-                                    .pointerInput(element.id, scaleFactor) {
+                                    .pointerInput(element.id, pxPerPt) {
                                         detectDragGestures(
                                             onDrag = { change, dragAmount ->
                                                 change.consume()
@@ -709,8 +839,10 @@ fun CreateMultiPagePdfScreen(
                                                 val idx = list.indexOfFirst { it.id == element.id }
                                                 if (idx != -1) {
                                                     val cur = list[idx]
-                                                    val newW = (cur.width + dragAmount.x / scaleFactor).coerceAtLeast(30f)
-                                                    val newH = (cur.height + dragAmount.y / scaleFactor).coerceAtLeast(20f)
+                                                    val newW = (cur.width + dragAmount.x / pxPerPt)
+                                                        .coerceIn(30f, (baseWidth - cur.x).coerceAtLeast(30f))
+                                                    val newH = (cur.height + dragAmount.y / pxPerPt)
+                                                        .coerceIn(20f, (baseHeight - cur.y).coerceAtLeast(20f))
                                                     list[idx] = cur.copyWithSize(newW, newH)
                                                 }
                                             }
@@ -1092,16 +1224,30 @@ fun CreateMultiPagePdfScreen(
                 Button(
                     onClick = {
                         if (sigStrokes.isNotEmpty()) {
-                            val flattenedPoints = sigStrokes.flatMap { list -> list.map { pt -> Pair(pt.x, pt.y) } }
+                            // Normalize pad pixels to 0..1 fractions of the
+                            // drawn bounds (keeping pen-lift stroke breaks) so
+                            // preview and export scale with the element box.
+                            // Raw pad pixels were previously stored as if they
+                            // were PDF points and overflowed the element.
+                            val (normalizedPoints, strokeStarts, rawSize) =
+                                normalizeSignatureStrokes(
+                                    sigStrokes.map { stroke -> stroke.map { it.x to it.y } }
+                                )
+                            val targetW = 150f
+                            val targetH = if (rawSize.first > 0f) {
+                                (targetW * rawSize.second / rawSize.first).coerceIn(30f, 120f)
+                            } else 75f
                             val pageElements = pageElementsMap.getOrPut(currentPageIndex) { mutableStateListOf() }
                             val elem = SignatureElement(
                                 id = UUID.randomUUID().toString(),
                                 pageIndex = currentPageIndex,
                                 x = margins.marginPt + 20f,
                                 y = margins.marginPt + 50f,
-                                width = 150f,
-                                height = 75f,
-                                pathPoints = flattenedPoints,
+                                width = targetW,
+                                height = targetH,
+                                pathPoints = normalizedPoints,
+                                pathPointsNormalized = true,
+                                strokeStartIndices = strokeStarts,
                                 inkColor = 0xFF0F3B66,
                                 inkWidthPt = 2.5f
                             )
@@ -1117,6 +1263,49 @@ fun CreateMultiPagePdfScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showSignaturePadModal = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    // Exit confirmation: the draft is autosaved, so leaving is safe, but
+    // the user chooses whether to keep it for next time or discard it.
+    if (showExitConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showExitConfirmDialog = false },
+            title = { Text("Leave document?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Your document is autosaved as a draft and will be " +
+                            "restored when you return, unless you discard it."
+                    )
+                    TextButton(
+                        onClick = {
+                            showExitConfirmDialog = false
+                            clearDraftAndImages()
+                            onBackClick()
+                        },
+                        modifier = Modifier.testTag("creator_discard_draft_button")
+                    ) {
+                        Text("Discard draft", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showExitConfirmDialog = false
+                        onBackClick()
+                    },
+                    modifier = Modifier.testTag("creator_keep_draft_button")
+                ) {
+                    Text("Keep draft & exit")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExitConfirmDialog = false }) {
                     Text("Cancel")
                 }
             }
@@ -1156,9 +1345,11 @@ fun CreateMultiPagePdfScreen(
                                     pageWidthPt = baseWidth,
                                     pageHeightPt = baseHeight,
                                     elementsByPage = pageElementsMap,
-                                    outputFileName = docTitle
+                                    outputFileName = docTitle,
+                                    pageBackgroundColor = pageBgColor.toArgb().toLong() and 0xFFFFFFFFL
                                 )
                                 onRegisterGeneratedFile(Uri.fromFile(compiledFile), compiledFile.name)
+                                CreatorDraftStore.clear(draftFile)
                                 exportedFileResult = compiledFile
                                 showExportConfirmDialog = false
                             } catch (e: Exception) {
@@ -1197,6 +1388,7 @@ fun CreateMultiPagePdfScreen(
                 onOpenPdf(Uri.fromFile(f), f.name)
             },
             onAnotherAction = {
+                clearDraftAndImages()
                 exportedFileResult = null
                 docTitle = "New_Document_${System.currentTimeMillis() % 10000}"
                 totalPages = 1
@@ -1220,5 +1412,30 @@ private suspend fun loadBitmapFromUri(context: Context, uri: Uri): Bitmap? = wit
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
         context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+    }.getOrNull()
+}
+
+
+/**
+ * Copies a picked image into internal storage and returns its file URI, or
+ * null if the copy fails (caller falls back to the original URI).
+ */
+private suspend fun copyImageToInternalStorage(
+    context: Context,
+    uri: Uri,
+    elementId: String
+): String? = withContext(Dispatchers.IO) {
+    runCatching {
+        val dir = File(context.filesDir, "creator_images").apply { mkdirs() }
+        val target = File(dir, "$elementId.img")
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            target.outputStream().use { output -> input.copyTo(output) }
+        } ?: return@runCatching null
+        if (target.length() == 0L) {
+            target.delete()
+            null
+        } else {
+            Uri.fromFile(target).toString()
+        }
     }.getOrNull()
 }

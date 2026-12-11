@@ -17,6 +17,12 @@ import com.example.engine.editor.ShapeElement
 import com.example.engine.editor.ShapeType
 import com.example.engine.editor.SignatureElement
 import com.example.engine.editor.TextElement
+import com.example.engine.editor.localStrokesPt
+import android.graphics.Typeface
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextDirectionHeuristics
+import android.text.TextPaint
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -58,7 +64,6 @@ object PdfExportEngine {
         val renderer = PdfRenderer(pfd)
         val exportedDoc = PdfDocument()
 
-        val textPaint = Paint().apply { isAntiAlias = true }
         val strokePaint = Paint().apply {
             isAntiAlias = true
             style = Paint.Style.STROKE
@@ -111,31 +116,67 @@ object PdfExportEngine {
 
                 when (elem) {
                     is TextElement -> {
-                        // Draw background rectangle if set independently
+                        // Shaped, wrapped layout matching the editor preview
+                        // (Bengali/Arabic/Latin, bold/italic, 2pt inset).
+                        val inset = 2f
+                        val hasBengali = elem.text.any { it.code in 0x0980..0x09FF }
+                        val baseTypeface = if (hasBengali) {
+                            runCatching {
+                                Typeface.createFromAsset(
+                                    context.assets, "fonts/NotoSansBengali[wdth,wght].ttf"
+                                )
+                            }.getOrElse { Typeface.create("sans-serif", Typeface.NORMAL) }
+                        } else {
+                            Typeface.create("sans-serif", Typeface.NORMAL)
+                        }
+                        val style = when {
+                            elem.isBold && elem.isItalic -> Typeface.BOLD_ITALIC
+                            elem.isBold -> Typeface.BOLD
+                            elem.isItalic -> Typeface.ITALIC
+                            else -> Typeface.NORMAL
+                        }
+                        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = elem.textColor.toInt()
+                            alpha = (elem.opacity.coerceIn(0f, 1f) * 255).toInt()
+                            textSize = elem.fontSizePt.coerceAtLeast(1f)
+                            typeface = Typeface.create(baseTypeface, style)
+                            isUnderlineText = elem.isUnderline
+                        }
+                        val layout = StaticLayout.Builder
+                            .obtain(
+                                elem.text, 0, elem.text.length, paint,
+                                (elem.width - inset * 2).toInt().coerceAtLeast(1)
+                            )
+                            .setAlignment(
+                                when (elem.textAlign.uppercase()) {
+                                    "CENTER" -> Layout.Alignment.ALIGN_CENTER
+                                    "RIGHT" -> Layout.Alignment.ALIGN_OPPOSITE
+                                    else -> Layout.Alignment.ALIGN_NORMAL
+                                }
+                            )
+                            .setIncludePad(false)
+                            .setBreakStrategy(Layout.BREAK_STRATEGY_HIGH_QUALITY)
+                            .setTextDirection(
+                                if (elem.text.any {
+                                        it.code in 0x0600..0x06FF || it.code in 0x0750..0x077F ||
+                                            it.code in 0x08A0..0x08FF
+                                    }
+                                ) TextDirectionHeuristics.FIRSTSTRONG_RTL
+                                else TextDirectionHeuristics.FIRSTSTRONG_LTR
+                            )
+                            .build()
                         if (elem.backgroundColor != null) {
                             val bgPaint = Paint().apply {
                                 color = elem.backgroundColor!!.toInt()
                                 style = Paint.Style.FILL
                             }
-                            canvas.drawRect(0f, 0f, elem.width, elem.height, bgPaint)
+                            val bgHeight = maxOf(elem.height, layout.height + inset * 2)
+                            canvas.drawRect(0f, 0f, elem.width, bgHeight, bgPaint)
                         }
-
-                        textPaint.apply {
-                            color = elem.textColor.toInt()
-                            alpha = (elem.opacity * 255).toInt()
-                            textSize = elem.fontSizePt
-                            isFakeBoldText = elem.isBold
-                            textSkewX = if (elem.isItalic) -0.25f else 0f
-                            isUnderlineText = elem.isUnderline
-                        }
-
-                        val xOffset = when (elem.textAlign) {
-                            "CENTER" -> (elem.width - textPaint.measureText(elem.text)) / 2f
-                            "RIGHT" -> elem.width - textPaint.measureText(elem.text)
-                            else -> 4f
-                        }
-                        // PDF text baseline offset
-                        canvas.drawText(elem.text, xOffset.coerceAtLeast(0f), elem.fontSizePt + 2f, textPaint)
+                        canvas.save()
+                        canvas.translate(inset, inset)
+                        layout.draw(canvas)
+                        canvas.restore()
                     }
 
                     is ShapeElement -> {
@@ -159,11 +200,12 @@ object PdfExportEngine {
                                 canvas.drawRect(0f, 0f, elem.width, elem.height, strokePaint)
                             }
                             ShapeType.CIRCLE -> {
-                                val radius = minOf(elem.width, elem.height) / 2f
+                                // Circle/Oval inscribed in the box, as previewed.
+                                val oval = android.graphics.RectF(0f, 0f, elem.width, elem.height)
                                 if (elem.fillColor != null) {
-                                    canvas.drawCircle(radius, radius, radius, fillPaint)
+                                    canvas.drawOval(oval, fillPaint)
                                 }
-                                canvas.drawCircle(radius, radius, radius, strokePaint)
+                                canvas.drawOval(oval, strokePaint)
                             }
                             ShapeType.LINE -> {
                                 canvas.drawLine(0f, 0f, elem.width, elem.height, strokePaint)
@@ -199,13 +241,19 @@ object PdfExportEngine {
                             strokeJoin = Paint.Join.ROUND
                         }
 
-                        if (elem.pathPoints.size > 1) {
+                        for (stroke in elem.localStrokesPt()) {
+                            if (stroke.size == 1) {
+                                val dotPaint = Paint(inkPaint).apply { style = Paint.Style.FILL }
+                                canvas.drawCircle(
+                                    stroke.first().first, stroke.first().second,
+                                    elem.inkWidthPt.coerceAtLeast(0.5f) / 2f, dotPaint
+                                )
+                                continue
+                            }
                             val path = Path()
-                            val first = elem.pathPoints[0]
-                            path.moveTo(first.first, first.second)
-                            for (i in 1 until elem.pathPoints.size) {
-                                val pt = elem.pathPoints[i]
-                                path.lineTo(pt.first, pt.second)
+                            path.moveTo(stroke[0].first, stroke[0].second)
+                            for (i in 1 until stroke.size) {
+                                path.lineTo(stroke[i].first, stroke[i].second)
                             }
                             canvas.drawPath(path, inkPaint)
                         }
