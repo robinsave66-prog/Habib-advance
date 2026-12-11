@@ -168,7 +168,7 @@ object PdfExportEngine {
                         if (elem.backgroundColor != null) {
                             val bgPaint = Paint().apply {
                                 color = elem.backgroundColor!!.toInt()
-                                style = Paint.Style.FILL
+                                setStyle(Paint.Style.FILL)
                             }
                             val bgHeight = maxOf(elem.height, layout.height + inset * 2)
                             canvas.drawRect(0f, 0f, elem.width, bgHeight, bgPaint)
