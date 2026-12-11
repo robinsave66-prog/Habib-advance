@@ -70,7 +70,7 @@ fun PdfSecurityScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var mode by rememberSaveable(key = "security_mode") { mutableStateOf(PdfSecurityMode.PROTECT) }
-    var sourceUri by rememberSaveable(key = "security_sourceUri", saver = NullableUriSaver) { mutableStateOf<Uri?>(null) }
+    var sourceUri by rememberSaveable(key = "security_sourceUri", stateSaver = NullableUriSaver) { mutableStateOf<Uri?>(null) }
     var sourceName by rememberSaveable(key = "security_sourceName") { mutableStateOf<String?>(null) }
     var outputName by rememberSaveable(key = "security_outputName") { mutableStateOf("Protected_Document.pdf") }
     var userPassword by remember { mutableStateOf("") }
