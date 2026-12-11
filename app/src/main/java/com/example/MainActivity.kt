@@ -192,14 +192,14 @@ fun MainAppHost(
     // full-screen branches share composition positions) so process death
     // returns the user to the screen/document they were on instead of Home.
     var currentTab by rememberSaveable(key = "nav_current_tab") { mutableStateOf(ScreenTab.HOME) }
-    var viewingDocumentUri by rememberSaveable(key = "nav_viewing_uri", saver = NullableUriSaver) {
+    var viewingDocumentUri by rememberSaveable(key = "nav_viewing_uri", stateSaver = NullableUriSaver) {
         mutableStateOf<Uri?>(initialPdfUri)
     }
     var viewingDocumentName by rememberSaveable(key = "nav_viewing_name") {
         mutableStateOf<String?>(initialPdfUri?.lastPathSegment)
     }
 
-    var editingDocumentUri by rememberSaveable(key = "nav_editing_uri", saver = NullableUriSaver) {
+    var editingDocumentUri by rememberSaveable(key = "nav_editing_uri", stateSaver = NullableUriSaver) {
         mutableStateOf<Uri?>(null)
     }
     var editingDocumentName by rememberSaveable(key = "nav_editing_name") { mutableStateOf<String?>(null) }
