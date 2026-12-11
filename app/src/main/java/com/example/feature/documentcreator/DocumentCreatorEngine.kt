@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 
 object DocumentCreatorEngine {
 
@@ -92,49 +93,47 @@ object DocumentCreatorEngine {
         if (!docsDir.exists()) docsDir.mkdirs()
 
         val fileName = "${documentName.trim().replace("\\s+".toRegex(), "_")}.pdf"
-        val targetFile = File(docsDir, fileName)
-
-        val inputStream = context.contentResolver.openInputStream(imageUri)
-        val originalBitmap = BitmapFactory.decodeStream(inputStream)
-        inputStream?.close()
+        val targetFile = uniqueOutputFile(docsDir, fileName)
+        val originalBitmap = decodeSampledBitmap(context, imageUri)
 
         val doc = PdfDocument()
-        val pageInfo = PdfDocument.PageInfo.Builder(595, 842, 1).create()
-        val page = doc.startPage(pageInfo)
-        val canvas = page.canvas
+        try {
+            val pageInfo = PdfDocument.PageInfo.Builder(595, 842, 1).create()
+            val page = doc.startPage(pageInfo)
+            val canvas = page.canvas
+            canvas.drawColor(Color.WHITE)
 
-        // Background
-        canvas.drawColor(Color.WHITE)
+            try {
+                val margin = 36f
+                val availableWidth = 595f - (margin * 2)
+                val availableHeight = 842f - (margin * 2)
+                val scale = minOf(
+                    availableWidth / originalBitmap.width,
+                    availableHeight / originalBitmap.height
+                )
+                val scaledWidth = (originalBitmap.width * scale).toInt().coerceAtLeast(1)
+                val scaledHeight = (originalBitmap.height * scale).toInt().coerceAtLeast(1)
+                val scaledBitmap = Bitmap.createScaledBitmap(originalBitmap, scaledWidth, scaledHeight, true)
+                try {
+                    val left = margin + (availableWidth - scaledWidth) / 2
+                    val top = margin + (availableHeight - scaledHeight) / 2
+                    canvas.drawBitmap(scaledBitmap, left, top, null)
+                } finally {
+                    if (scaledBitmap !== originalBitmap) scaledBitmap.recycle()
+                }
+            } finally {
+                originalBitmap.recycle()
+            }
 
-        if (originalBitmap != null) {
-            val margin = 36f
-            val availableWidth = 595f - (margin * 2)
-            val availableHeight = 842f - (margin * 2)
-
-            val widthRatio = availableWidth / originalBitmap.width
-            val heightRatio = availableHeight / originalBitmap.height
-            val scale = minOf(widthRatio, heightRatio)
-
-            val scaledWidth = (originalBitmap.width * scale).toInt()
-            val scaledHeight = (originalBitmap.height * scale).toInt()
-
-            val scaledBitmap = Bitmap.createScaledBitmap(originalBitmap, scaledWidth, scaledHeight, true)
-            val left = margin + (availableWidth - scaledWidth) / 2
-            val top = margin + (availableHeight - scaledHeight) / 2
-
-            canvas.drawBitmap(scaledBitmap, left, top, null)
-            scaledBitmap.recycle()
-            originalBitmap.recycle()
+            doc.finishPage(page)
+            FileOutputStream(targetFile).use { out -> doc.writeTo(out) }
+            targetFile
+        } catch (error: Exception) {
+            targetFile.delete()
+            throw IOException("Image-to-PDF conversion failed: ${error.localizedMessage ?: error.javaClass.simpleName}", error)
+        } finally {
+            doc.close()
         }
-
-        doc.finishPage(page)
-
-        FileOutputStream(targetFile).use { out ->
-            doc.writeTo(out)
-        }
-        doc.close()
-
-        targetFile
     }
 
     /**
@@ -155,7 +154,7 @@ object DocumentCreatorEngine {
         } else {
             "${outputFileName.trim().replace("\\s+".toRegex(), "_")}.pdf"
         }
-        val targetFile = File(docsDir, safeName)
+        val targetFile = uniqueOutputFile(docsDir, safeName)
 
         val doc = PdfDocument()
         try {
@@ -199,17 +198,18 @@ object DocumentCreatorEngine {
                             canvas.drawText(elem.text, textX, textY, textPaint)
                         }
                         is com.example.engine.editor.ImageElement -> {
+                            val uri = Uri.parse(elem.imageUri)
+                            val bmp = try {
+                                decodeSampledBitmap(context, uri)
+                            } catch (error: Exception) {
+                                throw IOException("Unable to add image ${uri.lastPathSegment ?: "to PDF"}: ${error.localizedMessage ?: error.javaClass.simpleName}", error)
+                            }
                             try {
-                                val uri = Uri.parse(elem.imageUri)
-                                context.contentResolver.openInputStream(uri)?.use { stream ->
-                                    val bmp = BitmapFactory.decodeStream(stream)
-                                    if (bmp != null) {
-                                        val destRect = android.graphics.RectF(elem.x, elem.y, elem.x + elem.width, elem.y + elem.height)
-                                        canvas.drawBitmap(bmp, null, destRect, null)
-                                        bmp.recycle()
-                                    }
-                                }
-                            } catch (_: Exception) {}
+                                val destRect = android.graphics.RectF(elem.x, elem.y, elem.x + elem.width, elem.y + elem.height)
+                                canvas.drawBitmap(bmp, null, destRect, null)
+                            } finally {
+                                bmp.recycle()
+                            }
                         }
                         is com.example.engine.editor.ShapeElement -> {
                             val shapePaint = Paint().apply {
@@ -283,39 +283,50 @@ object DocumentCreatorEngine {
                 doc.finishPage(page)
             }
 
-            FileOutputStream(targetFile).use { out ->
-                doc.writeTo(out)
-            }
+            FileOutputStream(targetFile).use { out -> doc.writeTo(out) }
+            targetFile
+        } catch (error: Exception) {
+            targetFile.delete()
+            throw IOException("PDF document export failed: ${error.localizedMessage ?: error.javaClass.simpleName}", error)
+        } finally {
             doc.close()
-        } catch (_: Exception) {
-            // JVM fallback minimal valid multi-page PDF
-            writeRawValidMultiPagePdf(targetFile, pageCount)
         }
-
-        targetFile
     }
 
-    private fun writeRawValidMultiPagePdf(targetFile: File, pageCount: Int) {
-        val total = maxOf(1, pageCount)
-        val sb = StringBuilder()
-        sb.append("%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
-        val kids = (1..total).map { "${it + 2} 0 R" }.joinToString(" ")
-        sb.append("2 0 obj\n<< /Type /Pages /Kids [$kids] /Count $total >>\nendobj\n")
-
-        for (i in 1..total) {
-            sb.append("${i + 2} 0 obj\n")
-            sb.append("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents ${total + 3} 0 R >>\nendobj\n")
+    internal fun calculateInSampleSize(width: Int, height: Int, maxDimension: Int): Int {
+        if (width <= 0 || height <= 0 || maxDimension <= 0) return 1
+        var sampleSize = 1
+        while (maxOf(width / sampleSize, height / sampleSize) > maxDimension) {
+            sampleSize *= 2
         }
+        return sampleSize
+    }
 
-        sb.append("${total + 3} 0 obj\n<< /Length 40 >>\nstream\nBT /F1 14 Tf 50 750 Td (Page) Tj ET\nendstream\nendobj\n")
-        sb.append("xref\n0 ${total + 4}\n0000000000 65535 f \n")
-        for (i in 1..(total + 3)) {
-            sb.append(String.format(java.util.Locale.US, "%010d 00000 n \n", i * 50))
+    private fun decodeSampledBitmap(context: Context, uri: Uri, maxDimension: Int = 4096): Bitmap {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            ?: throw IOException("Cannot open the selected image.")
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            throw IOException("The selected file is not a readable image.")
         }
-        sb.append("trailer\n<< /Size ${total + 4} /Root 1 0 R >>\nstartxref\n500\n%%EOF\n")
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, maxDimension)
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        return context.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, options)
+        } ?: throw IOException("The selected image could not be decoded.")
+    }
 
-        FileOutputStream(targetFile).use { out ->
-            out.write(sb.toString().toByteArray(Charsets.US_ASCII))
+    private fun uniqueOutputFile(directory: File, requestedName: String): File {
+        val base = File(requestedName).name.ifBlank { "Document.pdf" }
+        val stem = base.removeSuffix(".pdf").ifBlank { "Document" }
+        var candidate = File(directory, "$stem.pdf")
+        var suffix = 1
+        while (candidate.exists()) {
+            candidate = File(directory, "$stem($suffix).pdf")
+            suffix++
         }
+        return candidate
     }
 }
