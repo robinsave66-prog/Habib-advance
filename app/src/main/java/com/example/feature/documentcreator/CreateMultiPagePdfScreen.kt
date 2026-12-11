@@ -95,7 +95,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.ui.input.pointer.calculateZoom
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -118,6 +117,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 enum class PageStandardSize(val label: String, val widthPt: Int, val heightPt: Int) {
     A4("A4", 595, 842),
@@ -477,20 +477,29 @@ fun CreateMultiPagePdfScreen(
                     // the parent consume one-finger movement: child text/image elements
                     // must receive it for drag and resize operations.
                     awaitEachGesture {
-                        awaitPointerEventScope {
-                            var event = awaitPointerEvent()
-                            while (event.changes.any { it.pressed }) {
-                                if (event.changes.count { it.pressed } >= 2) {
-                                    val zoom = event.calculateZoom()
-                                    if (zoom.isFinite() && zoom != 1f) {
+                        var event = awaitPointerEvent()
+                        while (event.changes.any { it.pressed }) {
+                            val pressed = event.changes.filter { it.pressed }
+                            if (pressed.size >= 2) {
+                                val first = pressed[0]
+                                val second = pressed[1]
+                                val previousDx = first.previousPosition.x - second.previousPosition.x
+                                val previousDy = first.previousPosition.y - second.previousPosition.y
+                                val currentDx = first.position.x - second.position.x
+                                val currentDy = first.position.y - second.position.y
+                                val previousDistance = sqrt(previousDx * previousDx + previousDy * previousDy)
+                                val currentDistance = sqrt(currentDx * currentDx + currentDy * currentDy)
+                                if (previousDistance > 0f && currentDistance.isFinite()) {
+                                    val zoom = currentDistance / previousDistance
+                                    if (zoom.isFinite() && zoom > 0f) {
                                         zoomScale = (zoomScale * zoom).coerceIn(0.8f, 3.5f)
                                     }
-                                    event.changes.forEach { change ->
-                                        if (change.positionChanged()) change.consume()
-                                    }
                                 }
-                                event = awaitPointerEvent()
+                                pressed.forEach { change ->
+                                    if (change.positionChanged()) change.consume()
+                                }
                             }
+                            event = awaitPointerEvent()
                         }
                     }
                 }
