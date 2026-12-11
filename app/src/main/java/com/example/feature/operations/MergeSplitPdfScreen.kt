@@ -124,7 +124,7 @@ fun MergeSplitPdfScreen(
     var mergeOutputName by rememberSaveable(key = "merge_mergeOutputName") { mutableStateOf("Merged_Document_${System.currentTimeMillis() % 10000}.pdf") }
 
     // Split State
-    var splitSourceUri by rememberSaveable(key = "merge_splitSourceUri", saver = NullableUriSaver) { mutableStateOf<Uri?>(null) }
+    var splitSourceUri by rememberSaveable(key = "merge_splitSourceUri", stateSaver = NullableUriSaver) { mutableStateOf<Uri?>(null) }
     var splitSourceName by rememberSaveable(key = "merge_splitSourceName") { mutableStateOf<String?>(null) }
     var splitPageRangeInput by rememberSaveable(key = "merge_splitPageRangeInput") { mutableStateOf("1-3") }
     var splitOutputName by rememberSaveable(key = "merge_splitOutputName") { mutableStateOf("Split_Document_${System.currentTimeMillis() % 10000}.pdf") }
