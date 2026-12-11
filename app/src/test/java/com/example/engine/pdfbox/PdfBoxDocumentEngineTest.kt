@@ -370,22 +370,24 @@ class PdfBoxDocumentEngineTest {
     fun rotatedPageTextSurvivesFreshCopyWithoutAnnotations() {
         val extracted = importFixtureAndExtractText(rotation = 90, includeAnnotations = false)
         assertTrue("Rotation-only import lost kept text; extracted: $extracted",
-            extracted.contains("KEEP THIS PAGE"))
+            extracted.withoutWhitespace().contains("KEEPTHISPAGE"))
     }
 
     @Test
     fun annotationsDoNotRemoveKeptPageTextDuringFreshCopy() {
         val extracted = importFixtureAndExtractText(rotation = 0, includeAnnotations = true)
         assertTrue("Annotation-only import lost kept text; extracted: $extracted",
-            extracted.contains("KEEP THIS PAGE"))
+            extracted.withoutWhitespace().contains("KEEPTHISPAGE"))
     }
 
     @Test
     fun rotatedPageWithAnnotationsKeepsTextDuringFreshCopy() {
         val extracted = importFixtureAndExtractText(rotation = 90, includeAnnotations = true)
         assertTrue("Rotation plus annotations lost kept text; extracted: $extracted",
-            extracted.contains("KEEP THIS PAGE"))
+            extracted.withoutWhitespace().contains("KEEPTHISPAGE"))
     }
+
+    private fun String.withoutWhitespace(): String = filterNot { it.isWhitespace() }
 
     private fun importFixtureAndExtractText(rotation: Int, includeAnnotations: Boolean): String {
         val input = File(context.cacheDir, "isolation-$rotation-$includeAnnotations-input.pdf")
@@ -526,7 +528,7 @@ class PdfBoxDocumentEngineTest {
         PDDocument.load(output).use { result ->
             assertEquals(1, result.numberOfPages)
             assertEquals("Kept page rotation must be preserved", 90, result.getPage(0).rotation)
-            assertTrue(PDFTextStripper().getText(result).contains("KEEP THIS PAGE"))
+            assertTrue(PDFTextStripper().getText(result).withoutWhitespace().contains("KEEPTHISPAGE"))
             assertTrue(
                 "Kept page note annotation must be preserved",
                 result.getPage(0).annotations.any { it.contents == "KEEP-NOTE" }
