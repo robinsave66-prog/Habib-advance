@@ -367,6 +367,88 @@ class PdfBoxDocumentEngineTest {
     }
 
     @Test
+    fun rotatedPageTextSurvivesFreshCopyWithoutAnnotations() {
+        val extracted = importFixtureAndExtractText(rotation = 90, includeAnnotations = false)
+        assertTrue("Rotation-only import lost kept text; extracted: $extracted",
+            extracted.contains("KEEP THIS PAGE"))
+    }
+
+    @Test
+    fun annotationsDoNotRemoveKeptPageTextDuringFreshCopy() {
+        val extracted = importFixtureAndExtractText(rotation = 0, includeAnnotations = true)
+        assertTrue("Annotation-only import lost kept text; extracted: $extracted",
+            extracted.contains("KEEP THIS PAGE"))
+    }
+
+    @Test
+    fun rotatedPageWithAnnotationsKeepsTextDuringFreshCopy() {
+        val extracted = importFixtureAndExtractText(rotation = 90, includeAnnotations = true)
+        assertTrue("Rotation plus annotations lost kept text; extracted: $extracted",
+            extracted.contains("KEEP THIS PAGE"))
+    }
+
+    private fun importFixtureAndExtractText(rotation: Int, includeAnnotations: Boolean): String {
+        val input = File(context.cacheDir, "isolation-$rotation-$includeAnnotations-input.pdf")
+        val output = File(context.cacheDir, "isolation-$rotation-$includeAnnotations-output.pdf")
+        PDDocument().use { sourceDocument ->
+            val page = PDPage(PDRectangle(300f, 400f))
+            page.rotation = rotation
+            sourceDocument.addPage(page)
+            PDPageContentStream(sourceDocument, page).use { stream ->
+                stream.beginText()
+                stream.setFont(PDType1Font.HELVETICA, 14f)
+                stream.newLineAtOffset(30f, 350f)
+                stream.showText("KEEP THIS PAGE")
+                stream.endText()
+            }
+            if (includeAnnotations) {
+                page.cosObject.setItem(COSName.ANNOTS, COSArray().apply {
+                    add(COSDictionary().apply {
+                        setItem(COSName.SUBTYPE, COSName.getPDFName("Text"))
+                        setItem(COSName.RECT, COSArray().apply {
+                            add(COSFloat(10f)); add(COSFloat(10f))
+                            add(COSFloat(40f)); add(COSFloat(40f))
+                        })
+                        setItem(COSName.getPDFName("Contents"), COSString("KEEP-NOTE"))
+                        setItem(COSName.getPDFName("P"), page.cosObject)
+                    })
+                })
+            }
+            // Match the source document's unrelated catalog payloads from the failing case.
+            sourceDocument.documentInformation.title = "CATALOG-DIAGNOSTIC"
+            val catalog = sourceDocument.documentCatalog.cosObject
+            catalog.setItem(COSName.NAMES, COSDictionary().apply {
+                setItem(COSName.EMBEDDED_FILES, COSDictionary().apply {
+                    setItem(COSName.getPDFName("Names"), COSArray().apply {
+                        add(COSString("CATALOG-DIAGNOSTIC"))
+                        add(COSDictionary())
+                    })
+                })
+            })
+            catalog.setItem(COSName.ACRO_FORM, COSDictionary().apply {
+                setItem(COSName.getPDFName("DA"), COSString("CATALOG-DIAGNOSTIC"))
+            })
+            catalog.setItem(COSName.getPDFName("StructTreeRoot"), COSDictionary().apply {
+                setItem(COSName.getPDFName("ActualText"), COSString("CATALOG-DIAGNOSTIC"))
+            })
+            sourceDocument.save(input)
+        }
+
+        PDDocument.load(input).use { sourceDocument ->
+            PDDocument().use { destination ->
+                PdfFreshDocumentCopy.importKeptPage(
+                    destination, sourceDocument.getPage(0), preserveAnnotations = includeAnnotations
+                )
+                destination.save(output)
+            }
+        }
+        val extracted = PDDocument.load(output).use { PDFTextStripper().getText(it) }
+        input.delete()
+        output.delete()
+        return extracted
+    }
+
+    @Test
     fun deletePagesDoesNotLeaveDeletedContentRecoverableInOutputBytes() = runBlocking {
         val secret = "ZQXDELETEDSECRET98765"
         val secretSource = File(context.cacheDir, "delete-secret-source.pdf")
