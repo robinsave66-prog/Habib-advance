@@ -785,14 +785,14 @@ private fun queryDocName(context: Context, uri: Uri): String? {
 private fun serializeStrokes(strokes: List<BézierStroke>): String {
     val encoder = java.util.Base64.getEncoder()
     return buildString {
-        append("HABIB_SIGNATURE_DRAFT\\t1\\n")
+        append("HABIB_SIGNATURE_DRAFT\t1\n")
         strokes.forEach { stroke ->
             val points = stroke.points.joinToString(";") { "${it.x},${it.y}" }
             val encodedPoints = encoder.encodeToString(points.toByteArray(Charsets.UTF_8))
-            append(stroke.color.toArgb()).append('\\t')
-                .append(stroke.strokeWidth).append('\\t')
-                .append(stroke.alpha).append('\\t')
-                .append(encodedPoints).append('\\n')
+            append(stroke.color.toArgb()).append('\t')
+                .append(stroke.strokeWidth).append('\t')
+                .append(stroke.alpha).append('\t')
+                .append(encodedPoints).append('\n')
         }
     }
 }
@@ -800,10 +800,10 @@ private fun serializeStrokes(strokes: List<BézierStroke>): String {
 private fun deserializeStrokes(serialized: String?): List<BézierStroke> {
     if (serialized.isNullOrBlank()) return emptyList()
     val lines = serialized.lineSequence().toList()
-    if (lines.firstOrNull() != "HABIB_SIGNATURE_DRAFT\\t1") return emptyList()
+    if (lines.firstOrNull() != "HABIB_SIGNATURE_DRAFT\t1") return emptyList()
     val decoder = java.util.Base64.getDecoder()
     return lines.drop(1).mapNotNull { line ->
-        val fields = line.split('\\t')
+        val fields = line.split('\t')
         if (fields.size != 4) return@mapNotNull null
         val color = fields[0].toIntOrNull() ?: return@mapNotNull null
         val width = fields[1].toFloatOrNull()?.takeIf { it.isFinite() && it > 0f } ?: return@mapNotNull null
