@@ -226,7 +226,12 @@ gradle.addListener(object : org.gradle.api.execution.TaskExecutionListener {
   override fun beforeExecute(task: org.gradle.api.Task) {}
   override fun afterExecute(task: org.gradle.api.Task, state: org.gradle.api.tasks.TaskState) {
     val failure = state.failure ?: return
-    val detail = failure.stackTraceToString().lineSequence().take(15).joinToString(" | ")
+    val causes = generateSequence(failure as Throwable?) { it.cause }
+      .take(8)
+      .joinToString(" <- ") { "${it.javaClass.name}: ${it.message}" }
+    val detail = causes + " || " +
+      (generateSequence(failure as Throwable?) { it.cause }.lastOrNull()
+        ?.stackTraceToString()?.lineSequence()?.take(10)?.joinToString(" | ") ?: "")
     val message = "TASK FAILED ${task.path} :: $detail"
       .replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
     println("::error::$message")
