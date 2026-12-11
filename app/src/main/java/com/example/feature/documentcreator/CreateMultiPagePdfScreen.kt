@@ -222,8 +222,8 @@ fun CreateMultiPagePdfScreen(
     // Text editing inputs
     var newTextValue by rememberSaveable(key = "creator_new_text") { mutableStateOf("") }
     var newTextFontSize by rememberSaveable(key = "creator_new_text_size") { mutableFloatStateOf(16f) }
-    var newTextColor by rememberSaveable(key = "creator_new_text_color", saver = ColorSaver) { mutableStateOf(Color(0xFF0F3B66)) }
-    var newTextBgColor by rememberSaveable(key = "creator_new_text_bg", saver = ColorSaver) { mutableStateOf(Color.Transparent) }
+    var newTextColor by rememberSaveable(key = "creator_new_text_color", stateSaver = ColorSaver) { mutableStateOf(Color(0xFF0F3B66)) }
+    var newTextBgColor by rememberSaveable(key = "creator_new_text_bg", stateSaver = ColorSaver) { mutableStateOf(Color.Transparent) }
     var newTextBold by rememberSaveable(key = "creator_new_text_bold") { mutableStateOf(false) }
     var newTextItalic by rememberSaveable(key = "creator_new_text_italic") { mutableStateOf(false) }
 
