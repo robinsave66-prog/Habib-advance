@@ -10,6 +10,8 @@ on:
       - 'settings.gradle.kts'
       - '.github/workflows/build-signed-release.yml'
       - '.github/scripts/**'
+  pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
       publish_apk:
