@@ -80,7 +80,7 @@ fun CompressPdfScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var selectedUri by rememberSaveable(key = "compress_selectedUri", saver = NullableUriSaver) { mutableStateOf<Uri?>(null) }
+    var selectedUri by rememberSaveable(key = "compress_selectedUri", stateSaver = NullableUriSaver) { mutableStateOf<Uri?>(null) }
     var selectedFileName by rememberSaveable(key = "compress_selectedFileName") { mutableStateOf<String?>(null) }
     var selectedFileSize by rememberSaveable(key = "compress_selectedFileSize") { mutableStateOf<Long?>(null) }
     var compressionLevel by rememberSaveable(key = "compress_compressionLevel") { mutableStateOf("Medium") }
