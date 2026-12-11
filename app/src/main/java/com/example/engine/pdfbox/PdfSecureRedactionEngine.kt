@@ -3,7 +3,7 @@ package com.example.engine.pdfbox
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
-import android.graphics.Matrix
+import android.graphics.Matrix as AndroidMatrix
 import android.graphics.RectF
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
@@ -23,7 +23,7 @@ import com.tom_roush.pdfbox.pdmodel.PDResources
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.graphics.form.PDFormXObject
 import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
-import com.tom_roush.pdfbox.util.Matrix
+import com.tom_roush.pdfbox.util.Matrix as PdfBoxMatrix
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -113,7 +113,7 @@ class PdfSecureRedactionEngine(private val context: Context) {
                             }
                             bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
                             bitmap.eraseColor(Color.WHITE)
-                            val matrix = Matrix().apply {
+                            val matrix = AndroidMatrix().apply {
                                 setScale(width.toFloat() / page.width, height.toFloat() / page.height)
                             }
                             page.render(bitmap, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
@@ -435,16 +435,16 @@ class PdfSecureRedactionEngine(private val context: Context) {
      * redaction boxes baked into it). The matrix maps image-local coordinates
      * (s right, t up from the display bottom edge) back to content coordinates.
      */
-    internal fun displayRasterTransform(cropBox: PDRectangle, rotation: Int): Matrix {
+    internal fun displayRasterTransform(cropBox: PDRectangle, rotation: Int): PdfBoxMatrix {
         val cx = cropBox.lowerLeftX
         val cy = cropBox.lowerLeftY
         val w = cropBox.width
         val h = cropBox.height
         return when (((rotation % 360) + 360) % 360) {
-            90 -> Matrix(0f, 1f, -1f, 0f, cx + w, cy)
-            180 -> Matrix(-1f, 0f, 0f, -1f, cx + w, cy + h)
-            270 -> Matrix(0f, -1f, 1f, 0f, cx, cy + h)
-            else -> Matrix(1f, 0f, 0f, 1f, cx, cy)
+            90 -> PdfBoxMatrix(0f, 1f, -1f, 0f, cx + w, cy)
+            180 -> PdfBoxMatrix(-1f, 0f, 0f, -1f, cx + w, cy + h)
+            270 -> PdfBoxMatrix(0f, -1f, 1f, 0f, cx, cy + h)
+            else -> PdfBoxMatrix(1f, 0f, 0f, 1f, cx, cy)
         }
     }
 
