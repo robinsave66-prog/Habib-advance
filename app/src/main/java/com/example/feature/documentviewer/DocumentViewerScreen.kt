@@ -67,6 +67,10 @@ import com.example.engine.office.DocxPageLayout
 import com.example.engine.office.PptxShapeStyle
 import com.example.engine.office.PptxObjectGeometry
 import com.example.engine.office.OfficeTextStyle
+import com.example.engine.office.BoundedZipBudget
+import com.example.engine.office.CountingInputStream
+import com.example.engine.office.OfficePackageLimits
+import com.example.engine.office.ZipLimits
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -161,7 +165,9 @@ data class ParsedDocumentContent(
     val textWordCount: Int = 0,
     val textCharCount: Int = 0,
     val legacyWarning: String? = null,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    /** Set when viewer safety caps truncated the parsed content. */
+    val truncationWarning: String? = null
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -536,6 +542,15 @@ fun DocumentViewerScreen(
                         } else null,
                         isConverting = isConvertingToPdf
                     )
+
+                    content.truncationWarning?.let { warning ->
+                        Text(
+                            text = warning,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                        )
+                    }
 
                     // Document Content Rendering based on format
                     when (formatType) {
@@ -1848,40 +1863,131 @@ private fun getFormatColor(type: DocumentFormatType): Color = when (type) {
     DocumentFormatType.UNSUPPORTED -> Color(0xFF607D8B)
 }
 
+/**
+ * Caps for the in-memory document viewer. A crafted package must not be able
+ * to force unbounded decompression, row/column padding (a single cell at
+ * XFD1048576 previously implied a 1,048,576 x 16,384 grid), or unbounded
+ * retained text. Content past a cap is truncated and reported through
+ * [ParsedDocumentContent.truncationWarning] instead of crashing the viewer.
+ */
+private object ViewerParseLimits {
+    const val MAX_DOCX_BLOCKS = 20_000
+    const val MAX_TABLE_ROWS_TOTAL = 5_000
+    const val MAX_TABLE_CELLS_PER_ROW = 256
+    const val MAX_PARAGRAPH_CHARS = 100_000
+    const val MAX_DOCX_TEXT_CHARS = 5_000_000
+
+    const val MAX_SHEETS = 100
+    const val MAX_ROWS_PER_SHEET = 10_000
+    const val MAX_COLS_PER_SHEET = 256
+    const val MAX_CELLS_TOTAL = 500_000
+    const val MAX_CELL_CHARS = 10_000
+    const val MAX_SHARED_STRINGS = 500_000
+    const val MAX_SHARED_STRING_CHARS_TOTAL = 10_000_000
+    const val MAX_RETAINED_XML_CHARS = 48_000_000
+
+    const val MAX_SLIDES = 1_000
+    const val MAX_PARAGRAPHS_PER_SLIDE = 1_000
+    const val MAX_SLIDE_CHARS = 100_000
+    const val MAX_SLIDES_TEXT_CHARS_TOTAL = 5_000_000
+
+    const val MAX_PLAIN_TEXT_BYTES: Long = 32L * 1024 * 1024
+    const val MAX_PLAIN_TEXT_CHARS = 1_000_000
+    const val MAX_LEGACY_STRINGS = 10_000
+
+    const val TRUNCATED_MESSAGE =
+        "This document is very large, so only the first part is shown in the viewer."
+}
+
+/** Opens [uri] as a ZIP package under decompression caps; false if it cannot be opened. */
+private fun withBoundedZip(
+    context: Context,
+    uri: Uri,
+    block: (ZipInputStream, BoundedZipBudget) -> Unit
+): Boolean {
+    val raw = context.contentResolver.openInputStream(uri) ?: return false
+    raw.use { input ->
+        val counting = CountingInputStream(input)
+        val budget = BoundedZipBudget(
+            limits = ZipLimits(
+                maxTotalUncompressedBytes = OfficePackageLimits.MAX_RETAINED_TOTAL_UNCOMPRESSED_BYTES
+            ),
+            compressedBytesProvider = { counting.bytesRead }
+        )
+        ZipInputStream(counting).use { zip -> block(zip, budget) }
+    }
+    return true
+}
+
+private fun BoundedZipBudget.readEntryText(zip: ZipInputStream, name: String): String =
+    readEntryBytes(zip, name).toString(Charsets.UTF_8)
+
 internal fun parseDocxDocument(context: Context, uri: Uri, title: String, size: Long): ParsedDocumentContent {
     val blocks = mutableListOf<DocxContentBlock>()
-    context.contentResolver.openInputStream(uri)?.use { inStream ->
-        ZipInputStream(inStream).use { zip ->
-            var entry = zip.nextEntry
-            while (entry != null) {
-                if (entry.name == "word/document.xml") {
-                    val xml = zip.bufferedReader().readText()
-                    val body = Regex("<w:body\\b[^>]*>(.*?)</w:body>", RegexOption.DOT_MATCHES_ALL)
-                        .find(xml)?.groupValues?.get(1).orEmpty()
-                    val blockRegex = Regex("<w:(p|tbl)\\b[^>]*>.*?</w:\\1>", RegexOption.DOT_MATCHES_ALL)
-                    blockRegex.findAll(body).forEach { match ->
-                        val blockXml = match.value
-                        if (match.groupValues[1] == "p") {
-                            val paragraph = extractDocxText(blockXml)
-                            if (paragraph.isNotBlank()) blocks.add(DocxContentBlock(paragraph = paragraph))
-                        } else {
-                            val rows = mutableListOf<List<String>>()
-                            val rowRegex = Regex("<w:tr\\b[^>]*>(.*?)</w:tr>", RegexOption.DOT_MATCHES_ALL)
-                            val cellRegex = Regex("<w:tc\\b[^>]*>(.*?)</w:tc>", RegexOption.DOT_MATCHES_ALL)
-                            rowRegex.findAll(blockXml).forEach { rowMatch ->
-                                val cells = cellRegex.findAll(rowMatch.groupValues[1])
-                                    .map { extractDocxText(it.value) }
-                                    .toList()
-                                if (cells.isNotEmpty()) rows.add(cells)
-                            }
-                            if (rows.isNotEmpty()) blocks.add(DocxContentBlock(table = rows))
-                        }
+    var truncated = false
+    var totalTextChars = 0
+    var totalTableRows = 0
+    withBoundedZip(context, uri) { zip, budget ->
+        var entry = zip.nextEntry
+        while (entry != null) {
+            val safeName = budget.beginEntry(entry.name)
+            if (!entry.isDirectory && safeName == "word/document.xml") {
+                val xml = budget.readEntryText(zip, safeName)
+                val body = Regex("<w:body\\b[^>]*>(.*?)</w:body>", RegexOption.DOT_MATCHES_ALL)
+                    .find(xml)?.groupValues?.get(1).orEmpty()
+                val blockRegex = Regex("<w:(p|tbl)\\b[^>]*>.*?</w:\\1>", RegexOption.DOT_MATCHES_ALL)
+                for (match in blockRegex.findAll(body)) {
+                    if (blocks.size >= ViewerParseLimits.MAX_DOCX_BLOCKS ||
+                        totalTextChars >= ViewerParseLimits.MAX_DOCX_TEXT_CHARS
+                    ) {
+                        truncated = true
+                        break
                     }
-                    break
+                    val blockXml = match.value
+                    if (match.groupValues[1] == "p") {
+                        val fullParagraph = extractDocxText(blockXml)
+                        if (fullParagraph.length > ViewerParseLimits.MAX_PARAGRAPH_CHARS) {
+                            truncated = true
+                        }
+                        val paragraph = fullParagraph
+                            .take(ViewerParseLimits.MAX_PARAGRAPH_CHARS)
+                        if (paragraph.isNotBlank()) {
+                            blocks.add(DocxContentBlock(paragraph = paragraph))
+                            totalTextChars += paragraph.length
+                        }
+                    } else {
+                        val rows = mutableListOf<List<String>>()
+                        val rowRegex = Regex("<w:tr\\b[^>]*>(.*?)</w:tr>", RegexOption.DOT_MATCHES_ALL)
+                        val cellRegex = Regex("<w:tc\\b[^>]*>(.*?)</w:tc>", RegexOption.DOT_MATCHES_ALL)
+                        for (rowMatch in rowRegex.findAll(blockXml)) {
+                            if (totalTableRows >= ViewerParseLimits.MAX_TABLE_ROWS_TOTAL) {
+                                truncated = true
+                                break
+                            }
+                            val cells = cellRegex.findAll(rowMatch.groupValues[1])
+                                .take(ViewerParseLimits.MAX_TABLE_CELLS_PER_ROW)
+                                .map {
+                                    val cellText = extractDocxText(it.value)
+                                    if (cellText.length > ViewerParseLimits.MAX_CELL_CHARS) {
+                                        truncated = true
+                                    }
+                                    cellText.take(ViewerParseLimits.MAX_CELL_CHARS)
+                                }
+                                .toList()
+                            if (cells.isNotEmpty()) {
+                                rows.add(cells)
+                                totalTableRows++
+                                totalTextChars += cells.sumOf { it.length }
+                            }
+                        }
+                        if (rows.isNotEmpty()) blocks.add(DocxContentBlock(table = rows))
+                    }
                 }
-                zip.closeEntry()
-                entry = zip.nextEntry
+                break
             }
+            if (!entry.isDirectory) budget.skipEntry(zip, safeName)
+            zip.closeEntry()
+            entry = zip.nextEntry
         }
     }
     val paragraphs = blocks.mapNotNull { it.paragraph }
@@ -1892,7 +1998,8 @@ internal fun parseDocxDocument(context: Context, uri: Uri, title: String, size: 
         fileSize = size,
         paragraphs = paragraphs,
         docxTables = tables,
-        docxBlocks = blocks
+        docxBlocks = blocks,
+        truncationWarning = if (truncated) ViewerParseLimits.TRUNCATED_MESSAGE else null
     )
 }
 
@@ -1908,31 +2015,57 @@ internal fun parseXlsxDocument(context: Context, uri: Uri, title: String, size: 
     var workbookXml = ""
     var workbookRelsXml = ""
     val sheetDataMap = mutableMapOf<String, String>()
+    var truncated = false
+    var retainedXmlChars = 0
 
-    context.contentResolver.openInputStream(uri)?.use { inStream ->
-        ZipInputStream(inStream).use { zip ->
-            var entry = zip.nextEntry
-            while (entry != null) {
-                when {
-                    entry.name == "xl/sharedStrings.xml" -> {
-                        val xml = zip.bufferedReader().readText()
-                        val itemRegex = Regex("<si\\b[^>]*>(.*?)</si>", RegexOption.DOT_MATCHES_ALL)
-                        val textRegex = Regex("<t\\b[^>]*>(.*?)</t>", RegexOption.DOT_MATCHES_ALL)
-                        itemRegex.findAll(xml).forEach { item ->
-                            sharedStrings.add(textRegex.findAll(item.groupValues[1])
-                                .joinToString("") { decodeOfficeXmlText(it.groupValues[1]) })
+    val opened = withBoundedZip(context, uri) { zip, budget ->
+        var entry = zip.nextEntry
+        while (entry != null) {
+            val safeName = budget.beginEntry(entry.name)
+            when {
+                entry.isDirectory -> Unit
+                safeName == "xl/sharedStrings.xml" -> {
+                    val xml = budget.readEntryText(zip, safeName)
+                    val itemRegex = Regex("<si\\b[^>]*>(.*?)</si>", RegexOption.DOT_MATCHES_ALL)
+                    val textRegex = Regex("<t\\b[^>]*>(.*?)</t>", RegexOption.DOT_MATCHES_ALL)
+                    var sharedChars = 0
+                    for (item in itemRegex.findAll(xml)) {
+                        if (sharedStrings.size >= ViewerParseLimits.MAX_SHARED_STRINGS ||
+                            sharedChars >= ViewerParseLimits.MAX_SHARED_STRING_CHARS_TOTAL
+                        ) {
+                            truncated = true
+                            break
                         }
+                        val fullValue = textRegex.findAll(item.groupValues[1])
+                            .joinToString("") { decodeOfficeXmlText(it.groupValues[1]) }
+                        if (fullValue.length > ViewerParseLimits.MAX_CELL_CHARS) truncated = true
+                        val value = fullValue.take(ViewerParseLimits.MAX_CELL_CHARS)
+                        sharedStrings.add(value)
+                        sharedChars += value.length
                     }
-                    entry.name == "xl/workbook.xml" -> workbookXml = zip.bufferedReader().readText()
-                    entry.name == "xl/_rels/workbook.xml.rels" -> workbookRelsXml = zip.bufferedReader().readText()
-                    entry.name.startsWith("xl/worksheets/") && entry.name.endsWith(".xml") ->
-                        sheetDataMap[entry.name] = zip.bufferedReader().readText()
                 }
-                zip.closeEntry()
-                entry = zip.nextEntry
+                safeName == "xl/workbook.xml" -> workbookXml = budget.readEntryText(zip, safeName)
+                safeName == "xl/_rels/workbook.xml.rels" ->
+                    workbookRelsXml = budget.readEntryText(zip, safeName)
+                safeName.startsWith("xl/worksheets/") && safeName.endsWith(".xml") -> {
+                    if (sheetDataMap.size >= ViewerParseLimits.MAX_SHEETS ||
+                        retainedXmlChars >= ViewerParseLimits.MAX_RETAINED_XML_CHARS
+                    ) {
+                        truncated = true
+                        budget.skipEntry(zip, safeName)
+                    } else {
+                        val xml = budget.readEntryText(zip, safeName)
+                        retainedXmlChars += xml.length
+                        sheetDataMap[safeName] = xml
+                    }
+                }
+                else -> budget.skipEntry(zip, safeName)
             }
+            zip.closeEntry()
+            entry = zip.nextEntry
         }
-    } ?: return ParsedDocumentContent(
+    }
+    if (!opened) return ParsedDocumentContent(
         format = DocumentFormatType.XLSX,
         title = title,
         fileSize = size,
@@ -1944,11 +2077,13 @@ internal fun parseXlsxDocument(context: Context, uri: Uri, title: String, size: 
         return Regex(pattern).find(attributes)?.groupValues?.get(1)
     }
 
+    /** Zero-based column, or -1 for a reference outside Excel's XFD limit. */
     fun columnIndex(reference: String): Int {
         val letters = reference.takeWhile { it.isLetter() }.uppercase()
+        if (letters.isEmpty() || letters.length > 3) return -1
         var result = 0
         for (char in letters) result = result * 26 + (char - 'A' + 1)
-        return (result - 1).coerceIn(0, 16383)
+        return if (result in 1..16_384) result - 1 else -1
     }
 
     val relationshipTargets = mutableMapOf<String, String>()
@@ -1956,17 +2091,34 @@ internal fun parseXlsxDocument(context: Context, uri: Uri, title: String, size: 
         val attrs = match.groupValues[1]
         val id = attribute(attrs, "Id") ?: return@forEach
         val target = attribute(attrs, "Target") ?: return@forEach
-        relationshipTargets[id] = when {
+        // Relationship targets are only ever used as map keys, never as file
+        // paths, but normalise traversal away so a crafted target cannot
+        // alias a different part.
+        val resolved = when {
             target.startsWith("/") -> target.removePrefix("/")
             target.startsWith("xl/") -> target
             else -> "xl/$target"
         }
+        val normalized = resolved.split('/').fold(mutableListOf<String>()) { parts, segment ->
+            when (segment) {
+                "", "." -> Unit
+                ".." -> if (parts.isNotEmpty()) parts.removeAt(parts.lastIndex)
+                else -> parts.add(segment)
+            }
+            parts
+        }.joinToString("/")
+        relationshipTargets[id] = normalized
     }
 
     val orderedSheets = mutableListOf<Pair<String, String>>()
-    Regex("<sheet\\b([^>]*)/?>").findAll(workbookXml).forEach { match ->
+    for (match in Regex("<sheet\\b([^>]*)/?>").findAll(workbookXml)) {
+        if (orderedSheets.size >= ViewerParseLimits.MAX_SHEETS) {
+            truncated = true
+            break
+        }
         val attrs = match.groupValues[1]
-        val name = attribute(attrs, "name")?.let(::decodeOfficeXmlText) ?: "Sheet ${orderedSheets.size + 1}"
+        val name = (attribute(attrs, "name")?.let(::decodeOfficeXmlText)
+            ?: "Sheet ${orderedSheets.size + 1}").take(200)
         val relationId = attribute(attrs, "r:id") ?: attribute(attrs, "id")
         val target = relationId?.let { relationshipTargets[it] }
         if (target != null) orderedSheets.add(name to target)
@@ -1975,44 +2127,68 @@ internal fun parseXlsxDocument(context: Context, uri: Uri, title: String, size: 
     if (orderedSheets.isEmpty()) {
         sheetDataMap.keys.sortedBy { key ->
             Regex("""sheet(\d+)\.xml""").find(key)?.groupValues?.get(1)?.toIntOrNull() ?: Int.MAX_VALUE
-        }.forEachIndexed { index, key -> orderedSheets.add("Sheet ${index + 1}" to key) }
+        }.take(ViewerParseLimits.MAX_SHEETS)
+            .forEachIndexed { index, key -> orderedSheets.add("Sheet ${index + 1}" to key) }
     }
 
     val sheetsMap = LinkedHashMap<String, List<List<String>>>()
-    orderedSheets.forEach { (sheetName, sheetPath) ->
-        val xml = sheetDataMap[sheetPath] ?: return@forEach
+    var materializedCells = 0
+    for ((sheetName, sheetPath) in orderedSheets) {
+        val xml = sheetDataMap[sheetPath] ?: continue
         val rows = mutableListOf<List<String>>()
         val rowRegex = Regex("<row\\b([^>]*)>(.*?)</row>", RegexOption.DOT_MATCHES_ALL)
         val cellRegex = Regex("<c\\b([^>]*)>(.*?)</c>|<c\\b([^>]*)/>", RegexOption.DOT_MATCHES_ALL)
         val valueRegex = Regex("<v\\b[^>]*>(.*?)</v>", RegexOption.DOT_MATCHES_ALL)
         val inlineTextRegex = Regex("<t\\b[^>]*>(.*?)</t>", RegexOption.DOT_MATCHES_ALL)
 
-        rowRegex.findAll(xml).forEach { rowMatch ->
+        for (rowMatch in rowRegex.findAll(xml)) {
             val rowNumber = attribute(rowMatch.groupValues[1], "r")?.toIntOrNull() ?: (rows.size + 1)
-            while (rows.size < rowNumber - 1 && rows.size < 1_048_576) rows.add(emptyList())
+            // Never pad towards a crafted row number such as 1048576: rows
+            // past the viewer cap are dropped, not materialised as blanks.
+            if (rowNumber < 1 || rowNumber > ViewerParseLimits.MAX_ROWS_PER_SHEET ||
+                rows.size >= ViewerParseLimits.MAX_ROWS_PER_SHEET ||
+                materializedCells >= ViewerParseLimits.MAX_CELLS_TOTAL
+            ) {
+                truncated = true
+                continue
+            }
+            while (rows.size < rowNumber - 1) rows.add(emptyList())
             val indexedCells = sortedMapOf<Int, String>()
 
-            cellRegex.findAll(rowMatch.groupValues[2]).forEach cellLoop@{ cellMatch ->
+            for (cellMatch in cellRegex.findAll(rowMatch.groupValues[2])) {
                 val attrs = if (cellMatch.groupValues[1].isNotEmpty()) cellMatch.groupValues[1] else cellMatch.groupValues[3]
                 val cellXml = cellMatch.groupValues[2]
-                val reference = attribute(attrs, "r") ?: return@cellLoop
+                val reference = attribute(attrs, "r") ?: continue
                 val column = columnIndex(reference)
+                if (column < 0) continue
+                if (column >= ViewerParseLimits.MAX_COLS_PER_SHEET) {
+                    truncated = true
+                    continue
+                }
                 val type = attribute(attrs, "t").orEmpty()
                 val raw = if (type == "inlineStr") {
                     inlineTextRegex.findAll(cellXml).joinToString("") { decodeOfficeXmlText(it.groupValues[1]) }
                 } else valueRegex.find(cellXml)?.groupValues?.get(1).orEmpty()
-                indexedCells[column] = when (type) {
+                val fullCellValue = when (type) {
                     "s" -> sharedStrings.getOrNull(raw.toIntOrNull() ?: -1) ?: raw
                     "inlineStr" -> raw
                     "b" -> if (raw == "1") "TRUE" else if (raw == "0") "FALSE" else raw
                     else -> decodeOfficeXmlText(raw)
                 }
+                if (fullCellValue.length > ViewerParseLimits.MAX_CELL_CHARS) truncated = true
+                indexedCells[column] = fullCellValue.take(ViewerParseLimits.MAX_CELL_CHARS)
             }
 
-            val width = (indexedCells.keys.maxOrNull()?.plus(1) ?: 0).coerceAtMost(16384)
+            val width = (indexedCells.keys.maxOrNull()?.plus(1) ?: 0)
+                .coerceAtMost(ViewerParseLimits.MAX_COLS_PER_SHEET)
+            if (materializedCells + width > ViewerParseLimits.MAX_CELLS_TOTAL) {
+                truncated = true
+                break
+            }
+            materializedCells += width
             val row = MutableList(width) { "" }
             indexedCells.forEach { (column, value) -> if (column in row.indices) row[column] = value }
-            if (rows.size < 1_048_576) rows.add(row)
+            rows.add(row)
         }
         sheetsMap[sheetName] = rows
     }
@@ -2021,7 +2197,8 @@ internal fun parseXlsxDocument(context: Context, uri: Uri, title: String, size: 
         format = DocumentFormatType.XLSX,
         title = title,
         fileSize = size,
-        spreadsheetSheets = sheetsMap
+        spreadsheetSheets = sheetsMap,
+        truncationWarning = if (truncated) ViewerParseLimits.TRUNCATED_MESSAGE else null
     )
 }
 
@@ -2032,22 +2209,38 @@ internal fun parsePptxDocument(context: Context, uri: Uri, title: String, size: 
     var presentationXml = ""
     var presentationRelsXml = ""
     val slideXmlByPath = mutableMapOf<String, String>()
+    var truncated = false
+    var retainedXmlChars = 0
 
-    context.contentResolver.openInputStream(uri)?.use { input ->
-        ZipInputStream(input).use { zip ->
-            var entry = zip.nextEntry
-            while (entry != null) {
-                when {
-                    entry.name == "ppt/presentation.xml" -> presentationXml = zip.bufferedReader().readText()
-                    entry.name == "ppt/_rels/presentation.xml.rels" -> presentationRelsXml = zip.bufferedReader().readText()
-                    entry.name.startsWith("ppt/slides/slide") && entry.name.endsWith(".xml") ->
-                        slideXmlByPath[entry.name] = zip.bufferedReader().readText()
+    val opened = withBoundedZip(context, uri) { zip, budget ->
+        var entry = zip.nextEntry
+        while (entry != null) {
+            val safeName = budget.beginEntry(entry.name)
+            when {
+                entry.isDirectory -> Unit
+                safeName == "ppt/presentation.xml" ->
+                    presentationXml = budget.readEntryText(zip, safeName)
+                safeName == "ppt/_rels/presentation.xml.rels" ->
+                    presentationRelsXml = budget.readEntryText(zip, safeName)
+                safeName.startsWith("ppt/slides/slide") && safeName.endsWith(".xml") -> {
+                    if (slideXmlByPath.size >= ViewerParseLimits.MAX_SLIDES ||
+                        retainedXmlChars >= ViewerParseLimits.MAX_RETAINED_XML_CHARS
+                    ) {
+                        truncated = true
+                        budget.skipEntry(zip, safeName)
+                    } else {
+                        val xml = budget.readEntryText(zip, safeName)
+                        retainedXmlChars += xml.length
+                        slideXmlByPath[safeName] = xml
+                    }
                 }
-                zip.closeEntry()
-                entry = zip.nextEntry
+                else -> budget.skipEntry(zip, safeName)
             }
+            zip.closeEntry()
+            entry = zip.nextEntry
         }
-    } ?: return ParsedDocumentContent(
+    }
+    if (!opened) return ParsedDocumentContent(
         format = DocumentFormatType.PPTX,
         title = title,
         fileSize = size,
@@ -2064,11 +2257,20 @@ internal fun parsePptxDocument(context: Context, uri: Uri, title: String, size: 
         val attrs = match.groupValues[1]
         val id = attribute(attrs, "Id") ?: return@forEach
         val target = attribute(attrs, "Target") ?: return@forEach
-        relationshipTargets[id] = when {
+        val resolved = when {
             target.startsWith("/") -> target.removePrefix("/")
             target.startsWith("ppt/") -> target
             else -> "ppt/$target"
         }
+        relationshipTargets[id] = resolved.split('/')
+            .fold(mutableListOf<String>()) { parts, segment ->
+                when (segment) {
+                    "", "." -> Unit
+                    ".." -> if (parts.isNotEmpty()) parts.removeAt(parts.lastIndex)
+                    else -> parts.add(segment)
+                }
+                parts
+            }.joinToString("/")
     }
 
     val orderedSlidePaths = Regex("<(?:p:)?sldId\\b([^>]*)/?>")
@@ -2078,52 +2280,86 @@ internal fun parsePptxDocument(context: Context, uri: Uri, title: String, size: 
             val relationId = attribute(attrs, "r:id") ?: attribute(attrs, "id")
             relationId?.let { relationshipTargets[it] }
         }
+        .take(ViewerParseLimits.MAX_SLIDES + 1)
         .toList()
+    if (orderedSlidePaths.size > ViewerParseLimits.MAX_SLIDES) truncated = true
 
-    val slidePaths = if (orderedSlidePaths.isNotEmpty()) orderedSlidePaths else {
+    val slidePaths = if (orderedSlidePaths.isNotEmpty()) {
+        orderedSlidePaths.take(ViewerParseLimits.MAX_SLIDES)
+    } else {
         slideXmlByPath.keys.sortedBy { path ->
             Regex("""slide(\d+)\.xml""").find(path)?.groupValues?.get(1)?.toIntOrNull() ?: Int.MAX_VALUE
-        }
+        }.take(ViewerParseLimits.MAX_SLIDES)
     }
 
     val paragraphRegex = Regex("<a:p\\b[^>]*>(.*?)</a:p>", RegexOption.DOT_MATCHES_ALL)
     val textRegex = Regex("<a:t\\b[^>]*>(.*?)</a:t>", RegexOption.DOT_MATCHES_ALL)
+    var totalSlideChars = 0
     val slides = slidePaths.map { path ->
         val xml = slideXmlByPath[path].orEmpty()
-        paragraphRegex.findAll(xml).map { paragraph ->
-            textRegex.findAll(paragraph.groupValues[1])
-                .joinToString("") { decodeOfficeXmlText(it.groupValues[1]) }
-        }.joinToString("\n").trim()
+        val allParagraphs = paragraphRegex.findAll(xml)
+            .take(ViewerParseLimits.MAX_PARAGRAPHS_PER_SLIDE + 1).toList()
+        if (allParagraphs.size > ViewerParseLimits.MAX_PARAGRAPHS_PER_SLIDE) truncated = true
+        val fullText = allParagraphs
+            .take(ViewerParseLimits.MAX_PARAGRAPHS_PER_SLIDE)
+            .joinToString("\n") { paragraph ->
+                textRegex.findAll(paragraph.groupValues[1])
+                    .joinToString("") { decodeOfficeXmlText(it.groupValues[1]) }
+            }.trim()
+        if (fullText.length > ViewerParseLimits.MAX_SLIDE_CHARS) truncated = true
+        val text = fullText.take(ViewerParseLimits.MAX_SLIDE_CHARS)
+        totalSlideChars += text.length
+        if (totalSlideChars > ViewerParseLimits.MAX_SLIDES_TEXT_CHARS_TOTAL) {
+            truncated = true
+            text.take(
+                (ViewerParseLimits.MAX_SLIDES_TEXT_CHARS_TOTAL -
+                    (totalSlideChars - text.length)).coerceAtLeast(0)
+            )
+        } else text
     }
 
     return ParsedDocumentContent(
         format = DocumentFormatType.PPTX,
         title = title,
         fileSize = size,
-        presentationSlides = slides
+        presentationSlides = slides,
+        truncationWarning = if (truncated) ViewerParseLimits.TRUNCATED_MESSAGE else null
     )
 }
 
+/** Reads at most [maxBytes] from [uri]; second value reports whether more data existed. */
+private fun readBoundedBytes(context: Context, uri: Uri, maxBytes: Long): Pair<ByteArray, Boolean> {
+    val input = context.contentResolver.openInputStream(uri) ?: return ByteArray(0) to false
+    input.use { stream ->
+        val output = ByteArrayOutputStream()
+        val buffer = ByteArray(64 * 1024)
+        var truncated = false
+        while (true) {
+            val remaining = maxBytes - output.size()
+            if (remaining <= 0) {
+                truncated = stream.read() >= 0
+                break
+            }
+            val count = stream.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+            if (count < 0) break
+            if (count == 0) continue
+            output.write(buffer, 0, count)
+        }
+        return output.toByteArray() to truncated
+    }
+}
+
 private fun parseTxtDocument(context: Context, uri: Uri, title: String, size: Long): ParsedDocumentContent {
-    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
+    val (bytes, truncated) = readBoundedBytes(context, uri, ViewerParseLimits.MAX_PLAIN_TEXT_BYTES)
     val text = decodeTextWithAutoCharset(bytes)
-
-    val lines = text.split("\n")
-    val words = text.split("\\s+".toRegex()).filter { it.isNotBlank() }
-
-    return ParsedDocumentContent(
-        format = DocumentFormatType.TXT,
-        title = title,
-        fileSize = size,
-        rawText = text,
-        textLineCount = lines.size,
-        textWordCount = words.size,
-        textCharCount = text.length
+    return createPlainTextContent(
+        DocumentFormatType.TXT, title, size, text,
+        truncationWarning = if (truncated) ViewerParseLimits.TRUNCATED_MESSAGE else null
     )
 }
 
 private fun parseRtfDocument(context: Context, uri: Uri, title: String, size: Long): ParsedDocumentContent {
-    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
+    val (bytes, truncated) = readBoundedBytes(context, uri, ViewerParseLimits.MAX_PLAIN_TEXT_BYTES)
     val source = decodeTextWithAutoCharset(bytes)
     val plainText = source
         .replace(Regex("""\\'[0-9a-fA-F]{2}"""), " ")
@@ -2139,11 +2375,14 @@ private fun parseRtfDocument(context: Context, uri: Uri, title: String, size: Lo
         .replace(Regex("[{}]"), "")
         .replace(Regex("""[ \t]+\n"""), "\n")
         .trim()
-    return createPlainTextContent(DocumentFormatType.RTF, title, size, plainText)
+    return createPlainTextContent(
+        DocumentFormatType.RTF, title, size, plainText,
+        truncationWarning = if (truncated) ViewerParseLimits.TRUNCATED_MESSAGE else null
+    )
 }
 
 private fun parseHtmlDocument(context: Context, uri: Uri, title: String, size: Long): ParsedDocumentContent {
-    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
+    val (bytes, truncated) = readBoundedBytes(context, uri, ViewerParseLimits.MAX_PLAIN_TEXT_BYTES)
     val source = decodeTextWithAutoCharset(bytes)
     val withoutHiddenBlocks = source
         .replace(Regex("""(?is)<(script|style|noscript)\b[^>]*>.*?</\1>"""), " ")
@@ -2156,25 +2395,33 @@ private fun parseHtmlDocument(context: Context, uri: Uri, title: String, size: L
         .replace(Regex("""[ \t]+\n"""), "\n")
         .replace(Regex("""\n{3,}"""), "\n\n")
         .trim()
-    return createPlainTextContent(DocumentFormatType.HTML, title, size, plainText)
+    return createPlainTextContent(
+        DocumentFormatType.HTML, title, size, plainText,
+        truncationWarning = if (truncated) ViewerParseLimits.TRUNCATED_MESSAGE else null
+    )
 }
 
 private fun createPlainTextContent(
     format: DocumentFormatType,
     title: String,
     size: Long,
-    text: String
+    text: String,
+    truncationWarning: String? = null
 ): ParsedDocumentContent {
-    val lines = text.split("\n")
-    val words = text.split("\\s+".toRegex()).filter { it.isNotBlank() }
+    val capped = text.take(ViewerParseLimits.MAX_PLAIN_TEXT_CHARS)
+    val lines = capped.split("\n")
+    val words = capped.split("\\s+".toRegex()).filter { it.isNotBlank() }
+
     return ParsedDocumentContent(
         format = format,
         title = title,
         fileSize = size,
-        rawText = text,
+        rawText = capped,
         textLineCount = lines.size,
         textWordCount = words.size,
-        textCharCount = text.length
+        textCharCount = capped.length,
+        truncationWarning = truncationWarning
+            ?: if (capped.length < text.length) ViewerParseLimits.TRUNCATED_MESSAGE else null
     )
 }
 
@@ -2203,21 +2450,27 @@ private fun parseLegacyOfficeDocument(
     format: DocumentFormatType
 ): ParsedDocumentContent {
     val extractedStrings = mutableListOf<String>()
+    var truncated = false
     try {
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            val bytes = input.readBytes()
-            var currentWord = StringBuilder()
-            for (b in bytes) {
-                val c = b.toInt().toChar()
-                if (c.isLetterOrDigit() || c.isWhitespace() || c in ".,!?-;:'\"()[]{}@#") {
-                    currentWord.append(c)
-                } else {
-                    if (currentWord.length >= 4) {
-                        val word = currentWord.toString().trim()
-                        if (word.isNotBlank()) extractedStrings.add(word)
-                    }
-                    currentWord = StringBuilder()
+        val (bytes, wasTruncated) = readBoundedBytes(
+            context, uri, ViewerParseLimits.MAX_PLAIN_TEXT_BYTES
+        )
+        truncated = wasTruncated
+        var currentWord = StringBuilder()
+        for (b in bytes) {
+            if (extractedStrings.size >= ViewerParseLimits.MAX_LEGACY_STRINGS) {
+                truncated = true
+                break
+            }
+            val c = b.toInt().toChar()
+            if (c.isLetterOrDigit() || c.isWhitespace() || c in ".,!?-;:'\"()[]{}@#") {
+                if (currentWord.length < ViewerParseLimits.MAX_CELL_CHARS) currentWord.append(c)
+            } else {
+                if (currentWord.length >= 4) {
+                    val word = currentWord.toString().trim()
+                    if (word.isNotBlank()) extractedStrings.add(word)
                 }
+                currentWord = StringBuilder()
             }
         }
     } catch (_: Exception) {}
@@ -2234,7 +2487,8 @@ private fun parseLegacyOfficeDocument(
         title = title,
         fileSize = size,
         rawText = extractedStrings.joinToString(" ").take(1000),
-        legacyWarning = "$formatName uses a legacy binary OLE structure rather than modern OpenXML. Use \"Open with App\" for full layout fidelity."
+        legacyWarning = "$formatName uses a legacy binary OLE structure rather than modern OpenXML. Use \"Open with App\" for full layout fidelity.",
+        truncationWarning = if (truncated) ViewerParseLimits.TRUNCATED_MESSAGE else null
     )
 }
 

@@ -6,6 +6,8 @@ import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -117,6 +119,86 @@ class OfficeDocumentParserTest {
         assertEquals(2, result.presentationSlides.size)
         assertEquals("", result.presentationSlides[0])
         assertEquals("Title & intro\nSecond line", result.presentationSlides[1])
+    }
+
+
+    @Test
+    fun xlsxSparseFarCellDoesNotPadToExcelLimits() {
+        val entries = mapOf(
+            "xl/workbook.xml" to """
+                <workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+                  <sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets>
+                </workbook>
+            """.trimIndent(),
+            "xl/_rels/workbook.xml.rels" to """
+                <Relationships>
+                  <Relationship Id="rId1" Target="worksheets/sheet1.xml"/>
+                </Relationships>
+            """.trimIndent(),
+            "xl/worksheets/sheet1.xml" to """
+                <worksheet><sheetData>
+                  <row r="1"><c r="A1" t="inlineStr"><is><t>Near</t></is></c><c r="XFD1" t="inlineStr"><is><t>FarColumn</t></is></c></row>
+                  <row r="1048576"><c r="XFD1048576" t="inlineStr"><is><t>Far</t></is></c></row>
+                </sheetData></worksheet>
+            """.trimIndent()
+        )
+        val file = zipFile("sparse-far.xlsx", entries)
+
+        val result = parseXlsxDocument(context, Uri.fromFile(file), file.name, file.length())
+
+        val rows = result.spreadsheetSheets["Data"].orEmpty()
+        assertEquals("Far sparse rows must not be padded into existence", 1, rows.size)
+        assertEquals(listOf("Near"), rows.first())
+        assertNotNull("Truncation must be reported", result.truncationWarning)
+    }
+
+    @Test
+    fun xlsxOversizedCellTextIsTruncated() {
+        val longText = "x".repeat(20_000)
+        val entries = mapOf(
+            "xl/worksheets/sheet1.xml" to
+                "<worksheet><sheetData><row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>$longText</t></is></c></row></sheetData></worksheet>"
+        )
+        val file = zipFile("long-cell.xlsx", entries)
+
+        val result = parseXlsxDocument(context, Uri.fromFile(file), file.name, file.length())
+
+        val cell = result.spreadsheetSheets.values.first().first().first()
+        assertEquals(10_000, cell.length)
+        assertNotNull(result.truncationWarning)
+    }
+
+    @Test
+    fun docxCompressionBombEntryIsRejected() {
+        val file = File(context.cacheDir, "viewer-bomb.docx")
+        ZipOutputStream(file.outputStream()).use { zip ->
+            zip.putNextEntry(ZipEntry("word/media/bomb.bin"))
+            zip.write(ByteArray(3 * 1024 * 1024))
+            zip.closeEntry()
+            zip.putNextEntry(ZipEntry("word/document.xml"))
+            zip.write("<w:document><w:body/></w:document>".toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+        }
+        try {
+            parseDocxDocument(context, Uri.fromFile(file), file.name, file.length())
+            fail("Zip-bomb entries must be rejected by the viewer parser")
+        } catch (expected: IllegalArgumentException) {
+            assertTrue(expected.message.orEmpty().isNotBlank())
+        }
+    }
+
+    @Test
+    fun pptxZipSlipEntryIsRejected() {
+        val file = zipFile(
+            "viewer-zip-slip.pptx",
+            mapOf("../evil.xml" to "evil", "ppt/presentation.xml" to "<p:presentation/>")
+        )
+        try {
+            parsePptxDocument(context, Uri.fromFile(file), file.name, file.length())
+            fail("Zip-slip entries must be rejected by the viewer parser")
+        } catch (expected: IllegalArgumentException) {
+            assertTrue(expected.message.orEmpty().isNotBlank())
+        }
     }
 
     private fun zipFile(name: String, entries: Map<String, String>): File {

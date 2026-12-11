@@ -6,11 +6,16 @@ import android.graphics.RectF
 import android.net.Uri
 import com.example.engine.ocr.OcrLanguage
 import com.example.engine.ocr.OfflineTesseractOcrEngine
+import com.example.engine.office.OfficePackageLimits
+import com.example.engine.office.copyBounded
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.tom_roush.pdfbox.text.TextPosition
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -38,7 +43,34 @@ data class DetectedPdfLine(
     val words: List<DetectedPdfWord>
 )
 
+/**
+ * Extraction outcome that distinguishes "page genuinely has no text" from
+ * "the PDF/OCR engine failed", so callers can surface an error instead of
+ * silently showing an empty, unselectable page.
+ */
+data class PdfTextExtractionResult(
+    val words: List<DetectedPdfWord>,
+    /** Non-null when native PDF text could not be read (corrupt/oversized/unopenable). */
+    val nativeParseError: String? = null,
+    /** Non-null when OCR was attempted and failed. */
+    val ocrError: String? = null
+)
+
 object PdfTextExtractionEngine {
+    /**
+     * Native text at or above both thresholds is treated as a complete text
+     * layer and OCR is skipped: running Tesseract on every rendered page of
+     * a born-digital document is slow, battery-heavy, and only adds duplicate
+     * detections. Pages below the threshold (scanned, or a native header over
+     * a scanned body) still get OCR merged in.
+     */
+    internal const val MIN_NATIVE_WORDS_TO_SKIP_OCR = 25
+    internal const val MIN_NATIVE_CHARS_TO_SKIP_OCR = 150
+
+    internal fun nativeTextIsSufficient(words: List<DetectedPdfWord>): Boolean =
+        words.size >= MIN_NATIVE_WORDS_TO_SKIP_OCR &&
+            words.sumOf { it.text.count { ch -> !ch.isWhitespace() } } >= MIN_NATIVE_CHARS_TO_SKIP_OCR
+
     /**
      * Extract actual native PDF glyph positions first. For scanned pages, fall back
      * to offline Tesseract Bengali and English OCR. Never return fabricated sample words.
@@ -50,12 +82,32 @@ object PdfTextExtractionEngine {
         pageWidthPt: Int,
         pageHeightPt: Int,
         sourceUri: Uri?
-    ): List<DetectedPdfWord> = withContext(Dispatchers.IO) {
+    ): List<DetectedPdfWord> = extractWordsFromPageDetailed(
+        context, pageBitmap, pageIndex, pageWidthPt, pageHeightPt, sourceUri
+    ).words
+
+    /** Same extraction as [extractWordsFromPage], with parse/OCR errors surfaced. */
+    suspend fun extractWordsFromPageDetailed(
+        context: Context,
+        pageBitmap: Bitmap?,
+        pageIndex: Int,
+        pageWidthPt: Int,
+        pageHeightPt: Int,
+        sourceUri: Uri?
+    ): PdfTextExtractionResult = withContext(Dispatchers.IO) {
         require(pageIndex >= 0) { "Page index cannot be negative." }
         require(pageWidthPt > 0 && pageHeightPt > 0) { "Page dimensions must be positive." }
 
-        val nativeWords = if (sourceUri != null) extractNativePdfWords(context, sourceUri, pageIndex) else emptyList()
-        if (pageBitmap == null || pageBitmap.isRecycled) return@withContext nativeWords
+        val native = if (sourceUri != null) {
+            extractNativePdfWords(context, sourceUri, pageIndex)
+        } else {
+            PdfTextExtractionResult(emptyList())
+        }
+        val nativeWords = native.words
+        if (pageBitmap == null || pageBitmap.isRecycled || nativeTextIsSufficient(nativeWords)) {
+            return@withContext native
+        }
+        currentCoroutineContext().ensureActive()
 
         try {
             OfflineTesseractOcrEngine.openSession(context, OcrLanguage.BENGALI_AND_ENGLISH).use { session ->
@@ -74,10 +126,20 @@ object PdfTextExtractionEngine {
                         isOcr = true
                     )
                 }
-                mergeNativeAndOcrWords(nativeWords, ocrWords)
+                PdfTextExtractionResult(
+                    words = mergeNativeAndOcrWords(nativeWords, ocrWords),
+                    nativeParseError = native.nativeParseError
+                )
             }
-        } catch (_: Exception) {
-            nativeWords
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            // Keep whatever native text exists, but do not pretend OCR ran.
+            PdfTextExtractionResult(
+                words = nativeWords,
+                nativeParseError = native.nativeParseError,
+                ocrError = error.message ?: "OCR failed on this page."
+            )
         }
     }
 
@@ -96,31 +158,262 @@ object PdfTextExtractionEngine {
                 overlap >= 0.35f || native.bounds.contains(candidate.bounds.centerX(), candidate.bounds.centerY())
             }
         }
-        return (nativeWords + uniqueOcr).sortedWith(compareBy<DetectedPdfWord> { it.bounds.top }.thenBy { it.bounds.left })
+        return sortWordsReadingOrder(nativeWords + uniqueOcr)
     }
 
-    private fun extractNativePdfWords(context: Context, uri: Uri, pageIndex: Int): List<DetectedPdfWord> {
+    private fun extractNativePdfWords(
+        context: Context,
+        uri: Uri,
+        pageIndex: Int
+    ): PdfTextExtractionResult {
         val source = File(context.cacheDir, "pdf-text-${UUID.randomUUID()}.pdf")
         return try {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(source).use { output -> input.copyTo(output) }
-            } ?: return emptyList()
-            if (source.length() == 0L) return emptyList()
+            val opened = context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(source).use { output ->
+                    copyBounded(input, output, OfficePackageLimits.MAX_SOURCE_BYTES, "PDF document")
+                }
+                true
+            } ?: false
+            if (!opened) {
+                return PdfTextExtractionResult(
+                    emptyList(), nativeParseError = "The PDF file could not be opened."
+                )
+            }
+            if (source.length() == 0L) {
+                return PdfTextExtractionResult(
+                    emptyList(), nativeParseError = "The PDF file is empty."
+                )
+            }
             PDFBoxResourceLoader.init(context)
             PDDocument.load(source).use { document ->
-                if (pageIndex !in 0 until document.numberOfPages) return emptyList()
+                if (pageIndex !in 0 until document.numberOfPages) {
+                    return PdfTextExtractionResult(
+                        emptyList(),
+                        nativeParseError = "Page ${pageIndex + 1} does not exist in this PDF."
+                    )
+                }
                 val stripper = PositionedTextStripper()
-                stripper.sortByPosition = true
+                // Do NOT sortByPosition: PDFBox sorts glyphs left-to-right,
+                // which reverses Arabic/Hebrew runs and interleaves columns.
+                // Glyphs are collected as-is and ordered by groupGlyphsIntoWords.
+                stripper.sortByPosition = false
                 stripper.startPage = pageIndex + 1
                 stripper.endPage = pageIndex + 1
                 stripper.getText(document)
-                stripper.toWords(pageIndex)
+                PdfTextExtractionResult(stripper.toWords(pageIndex))
             }
-        } catch (_: Exception) {
-            emptyList()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            PdfTextExtractionResult(
+                emptyList(),
+                nativeParseError = error.message ?: "The PDF text layer could not be parsed."
+            )
         } finally {
             source.delete()
         }
+    }
+
+    /** One positioned glyph, decoupled from PDFBox so grouping is unit-testable. */
+    internal data class GlyphBox(
+        val text: String,
+        val left: Float,
+        val top: Float,
+        val right: Float,
+        val bottom: Float,
+        val baseline: Float,
+        val fontSizePt: Float,
+        val isBold: Boolean = false,
+        val isItalic: Boolean = false
+    ) {
+        val height: Float get() = max(bottom - top, 1f)
+    }
+
+    /** True for Arabic/Hebrew script characters (including presentation forms). */
+    internal fun isRtlChar(ch: Char): Boolean {
+        val code = ch.code
+        return code in 0x0590..0x05FF || // Hebrew
+            code in 0x0600..0x06FF || // Arabic
+            code in 0x0750..0x077F || // Arabic Supplement
+            code in 0x08A0..0x08FF || // Arabic Extended-A
+            code in 0xFB1D..0xFB4F || // Hebrew presentation forms
+            code in 0xFB50..0xFDFF || // Arabic presentation forms-A
+            code in 0xFE70..0xFEFF    // Arabic presentation forms-B
+    }
+
+    internal fun isRtlText(text: String): Boolean {
+        var rtl = 0
+        var ltr = 0
+        for (ch in text) {
+            when {
+                isRtlChar(ch) -> rtl++
+                ch.isLetter() -> ltr++
+            }
+        }
+        return rtl > 0 && rtl >= ltr
+    }
+
+    /**
+     * Groups glyphs into words using geometry, not just encoded spaces:
+     * many PDFs encode no space glyphs at all, so words (and table columns)
+     * were previously merged into one run. Within a visual line, glyphs are
+     * ordered left-to-right, split at blank glyphs and at horizontal gaps
+     * wider than ~0.2 em (a space advance is ~0.25 em; letter advances are
+     * contiguous), and each resulting token is put in logical order: RTL
+     * tokens are reversed from visual order, and tokens in an RTL-dominant
+     * line are ordered right-to-left.
+     */
+    internal fun groupGlyphsIntoWords(glyphs: List<GlyphBox>, pageIndex: Int): List<DetectedPdfWord> {
+        if (glyphs.isEmpty()) return emptyList()
+        val words = mutableListOf<DetectedPdfWord>()
+        for (line in groupIntoLines(glyphs)) {
+            val visual = line.sortedBy { it.left }
+            val tokens = mutableListOf<MutableList<GlyphBox>>()
+            var current = mutableListOf<GlyphBox>()
+            fun flushToken() {
+                if (current.isNotEmpty()) tokens += current
+                current = mutableListOf()
+            }
+            var previous: GlyphBox? = null
+            for (glyph in visual) {
+                if (glyph.text.isBlank()) {
+                    flushToken()
+                    previous = null
+                    continue
+                }
+                val prev = previous
+                if (prev != null) {
+                    val gap = glyph.left - prev.right
+                    val fontSize = max(prev.fontSizePt, glyph.fontSizePt).coerceAtLeast(1f)
+                    val gapThreshold = max(1f, fontSize * 0.20f)
+                    if (gap > gapThreshold) flushToken()
+                }
+                current += glyph
+                previous = glyph
+            }
+            flushToken()
+
+            val lineWords = tokens.map { token ->
+                val visualText = token.joinToString("") { it.text }
+                // Visual left-to-right order is the reverse of logical order
+                // inside an RTL word; glyphs are single characters in the
+                // common case, so reversing the glyph sequence restores it.
+                val logicalText = if (isRtlText(visualText)) {
+                    token.asReversed().joinToString("") { it.text }
+                } else {
+                    visualText
+                }
+                DetectedPdfWord(
+                    text = logicalText.trim(),
+                    bounds = RectF(
+                        token.minOf { it.left },
+                        token.minOf { it.top },
+                        token.maxOf { it.right },
+                        token.maxOf { it.bottom }
+                    ),
+                    pageIndex = pageIndex,
+                    fontSizePt = token.maxOf { it.fontSizePt }.coerceIn(1f, 200f),
+                    isBold = token.any { it.isBold },
+                    isItalic = token.any { it.isItalic }
+                )
+            }.filter { it.text.isNotEmpty() && it.bounds.width() > 0f && it.bounds.height() > 0f }
+
+            val rtlDominant = isRtlText(lineWords.joinToString("") { it.text })
+            words += if (rtlDominant) {
+                lineWords.sortedByDescending { it.bounds.left }
+            } else {
+                lineWords.sortedBy { it.bounds.left }
+            }
+        }
+        return words
+    }
+
+    private fun groupIntoLines(glyphs: List<GlyphBox>): List<List<GlyphBox>> {
+        val lines = mutableListOf<MutableList<GlyphBox>>()
+        for (glyph in glyphs.sortedWith(compareBy<GlyphBox> { it.baseline }.thenBy { it.left })) {
+            val line = lines.lastOrNull { candidate ->
+                val lineBaseline = candidate.map { it.baseline }.average().toFloat()
+                val tolerance = max(2f, max(glyph.height, candidate.maxOf { it.height }) * 0.45f)
+                abs(glyph.baseline - lineBaseline) <= tolerance
+            }
+            if (line == null) lines += mutableListOf(glyph) else line += glyph
+        }
+        return lines.sortedBy { line -> line.map { it.baseline }.average() }
+    }
+
+    /** Groups words into visual lines (top-to-bottom), words unordered within a line. */
+    internal fun groupWordsIntoLines(words: List<DetectedPdfWord>): List<List<DetectedPdfWord>> {
+        val lines = mutableListOf<MutableList<DetectedPdfWord>>()
+        for (word in words.sortedWith(
+            compareBy<DetectedPdfWord> { it.bounds.centerY() }.thenBy { it.bounds.left }
+        )) {
+            val bounds = word.bounds
+            val matching = lines.minByOrNull { line ->
+                val lineTop = line.minOf { it.bounds.top }
+                val lineBottom = line.maxOf { it.bounds.bottom }
+                val overlap = (minOf(lineBottom, bounds.bottom) - maxOf(lineTop, bounds.top))
+                    .coerceAtLeast(0f)
+                val minHeight = minOf(lineBottom - lineTop, bounds.height()).coerceAtLeast(1f)
+                val centerDistance = abs((lineTop + lineBottom) / 2f - bounds.centerY())
+                if (overlap / minHeight >= 0.35f ||
+                    centerDistance <= max(bounds.height(), lineBottom - lineTop) * 0.35f
+                ) centerDistance else Float.MAX_VALUE
+            }
+            val fits = matching != null && run {
+                val lineTop = matching.minOf { it.bounds.top }
+                val lineBottom = matching.maxOf { it.bounds.bottom }
+                val overlap = (minOf(lineBottom, bounds.bottom) - maxOf(lineTop, bounds.top))
+                    .coerceAtLeast(0f)
+                val minHeight = minOf(lineBottom - lineTop, bounds.height()).coerceAtLeast(1f)
+                val centerDistance = abs((lineTop + lineBottom) / 2f - bounds.centerY())
+                overlap / minHeight >= 0.35f ||
+                    centerDistance <= max(bounds.height(), lineBottom - lineTop) * 0.35f
+            }
+            if (!fits || matching == null) lines += mutableListOf(word) else matching += word
+        }
+        return lines.sortedBy { line -> line.map { it.bounds.centerY() }.average() }
+    }
+
+    /** Orders one visual line in reading order (right-to-left for RTL lines). */
+    internal fun orderLineWords(line: List<DetectedPdfWord>): List<DetectedPdfWord> =
+        if (isRtlText(line.joinToString("") { it.text })) {
+            line.sortedByDescending { it.bounds.left }
+        } else {
+            line.sortedBy { it.bounds.left }
+        }
+
+    internal fun sortWordsReadingOrder(words: List<DetectedPdfWord>): List<DetectedPdfWord> =
+        groupWordsIntoLines(words).flatMap { orderLineWords(it) }
+
+    /**
+     * Redaction rectangles for a (possibly multi-line) selection: one box per
+     * line segment of selected words, never one bounding rectangle over the
+     * whole selection. A single union box would erase unselected text between
+     * the first and last lines; here, selected words on a line are only
+     * merged when they are adjacent, so large unselected gaps stay intact.
+     */
+    fun selectionRedactionBoxes(words: List<DetectedPdfWord>): List<RectF> {
+        val boxes = mutableListOf<RectF>()
+        for (line in groupWordsIntoLines(words)) {
+            var current: RectF? = null
+            var currentHeight = 0f
+            for (word in line.sortedBy { it.bounds.left }) {
+                val bounds = word.bounds
+                if (bounds.width() <= 0f || bounds.height() <= 0f) continue
+                val box = current
+                val mergeGap = max(2f, max(currentHeight, bounds.height()) * 0.5f)
+                if (box == null || bounds.left - box.right > mergeGap) {
+                    if (box != null) boxes += box
+                    current = RectF(bounds)
+                    currentHeight = bounds.height()
+                } else {
+                    box.union(bounds)
+                    currentHeight = max(currentHeight, bounds.height())
+                }
+            }
+            current?.let { boxes += it }
+        }
+        return boxes
     }
 
     private class PositionedTextStripper : PDFTextStripper() {
@@ -132,65 +425,26 @@ object PdfTextExtractionEngine {
         }
 
         fun toWords(pageIndex: Int): List<DetectedPdfWord> {
-            if (positions.isEmpty()) return emptyList()
-            val words = mutableListOf<DetectedPdfWord>()
-            val text = StringBuilder()
-            var left = Float.MAX_VALUE
-            var top = Float.MAX_VALUE
-            var right = Float.MIN_VALUE
-            var bottom = Float.MIN_VALUE
-            var fontSize = 0f
-            var bold = false
-            var italic = false
-            var lastBaseline = Float.NaN
-
-            fun flush() {
-                val value = text.toString().trim()
-                if (value.isNotEmpty() && left.isFinite() && top.isFinite() && right > left && bottom > top) {
-                    words += DetectedPdfWord(
-                        text = value,
-                        bounds = RectF(left, top, right, bottom),
-                        pageIndex = pageIndex,
-                        fontSizePt = if (fontSize > 0f) fontSize.coerceIn(1f, 200f) else 14f,
-                        isBold = bold,
-                        isItalic = italic
-                    )
-                }
-                text.clear()
-                left = Float.MAX_VALUE
-                top = Float.MAX_VALUE
-                right = Float.MIN_VALUE
-                bottom = Float.MIN_VALUE
-                fontSize = 0f
-                bold = false
-                italic = false
-            }
-
-            for (position in positions) {
-                val glyph = position.unicode.orEmpty()
-                if (glyph.isBlank()) {
-                    flush()
-                    lastBaseline = Float.NaN
-                    continue
-                }
+            val glyphs = positions.mapNotNull { position ->
+                val unicode = position.unicode.orEmpty()
+                if (unicode.isEmpty()) return@mapNotNull null
                 val baseline = position.yDirAdj
                 val glyphHeight = max(position.heightDir, 1f)
-                if (lastBaseline.isFinite() && abs(baseline - lastBaseline) > max(2f, glyphHeight * 0.45f)) flush()
-                val glyphLeft = position.xDirAdj
-                val glyphRight = glyphLeft + max(position.widthDirAdj, 0.1f)
-                left = minOf(left, glyphLeft)
-                top = minOf(top, baseline - glyphHeight)
-                right = max(right, glyphRight)
-                bottom = max(bottom, baseline)
-                text.append(glyph)
-                fontSize = max(fontSize, position.fontSizeInPt)
+                val left = position.xDirAdj
                 val fontName = position.font?.name.orEmpty().lowercase()
-                bold = bold || fontName.contains("bold")
-                italic = italic || fontName.contains("italic") || fontName.contains("oblique")
-                lastBaseline = baseline
+                GlyphBox(
+                    text = unicode,
+                    left = left,
+                    top = baseline - glyphHeight,
+                    right = left + max(position.widthDirAdj, 0.1f),
+                    bottom = baseline,
+                    baseline = baseline,
+                    fontSizePt = if (position.fontSizeInPt > 0f) position.fontSizeInPt else glyphHeight,
+                    isBold = fontName.contains("bold"),
+                    isItalic = fontName.contains("italic") || fontName.contains("oblique")
+                )
             }
-            flush()
-            return words
+            return groupGlyphsIntoWords(glyphs, pageIndex)
         }
     }
 
@@ -229,38 +483,6 @@ object PdfTextExtractionEngine {
         endWord: DetectedPdfWord,
         allWords: List<DetectedPdfWord>
     ): List<DetectedPdfWord> {
-        // Group glyph boxes into visual lines before sorting words horizontally.
-        // Sorting only by top then left can reorder words when font sizes or glyph
-        // ascenders differ slightly within the same printed line.
-        val lines = mutableListOf<MutableList<DetectedPdfWord>>()
-        allWords.forEach { word ->
-            val bounds = word.bounds
-            val matchingLine = lines.minByOrNull { line ->
-                val lineTop = line.minOf { it.bounds.top }
-                val lineBottom = line.maxOf { it.bounds.bottom }
-                val overlap = (minOf(lineBottom, bounds.bottom) - maxOf(lineTop, bounds.top))
-                    .coerceAtLeast(0f)
-                val minHeight = minOf(lineBottom - lineTop, bounds.height()).coerceAtLeast(1f)
-                val centerDistance = abs((lineTop + lineBottom) / 2f - bounds.centerY())
-                if (overlap / minHeight >= 0.35f ||
-                    centerDistance <= max(bounds.height(), lineBottom - lineTop) * 0.35f
-                ) centerDistance else Float.MAX_VALUE
-            }
-            if (matchingLine == null || matchingLine.none { existing ->
-                    val lineTop = matchingLine.minOf { it.bounds.top }
-                    val lineBottom = matchingLine.maxOf { it.bounds.bottom }
-                    val overlap = (minOf(lineBottom, bounds.bottom) - maxOf(lineTop, bounds.top))
-                        .coerceAtLeast(0f)
-                    val minHeight = minOf(lineBottom - lineTop, bounds.height()).coerceAtLeast(1f)
-                    val centerDistance = abs((lineTop + lineBottom) / 2f - bounds.centerY())
-                    overlap / minHeight >= 0.35f ||
-                        centerDistance <= max(bounds.height(), lineBottom - lineTop) * 0.35f
-                }) {
-                lines += mutableListOf(word)
-            } else {
-                matchingLine += word
-            }
-        }
         // Detect clearly separated text columns before ordering visual lines.
         // A large gap between word start positions (relative to glyph height) is
         // a stronger column boundary than a simple top-to-bottom page sort.
@@ -278,40 +500,16 @@ object PdfTextExtractionEngine {
             } else listOf(words)
         }
 
-        val sorted = splitIntoColumns(allWords)
-            .flatMap { columnWords ->
-                val columnLines = mutableListOf<MutableList<DetectedPdfWord>>()
-                columnWords.forEach { word ->
-                    val bounds = word.bounds
-                    val matchingLine = columnLines.minByOrNull { line ->
-                        val lineTop = line.minOf { it.bounds.top }
-                        val lineBottom = line.maxOf { it.bounds.bottom }
-                        val overlap = (minOf(lineBottom, bounds.bottom) - maxOf(lineTop, bounds.top))
-                            .coerceAtLeast(0f)
-                        val minHeight = minOf(lineBottom - lineTop, bounds.height()).coerceAtLeast(1f)
-                        val centerDistance = abs((lineTop + lineBottom) / 2f - bounds.centerY())
-                        if (overlap / minHeight >= 0.35f ||
-                            centerDistance <= max(bounds.height(), lineBottom - lineTop) * 0.35f
-                        ) centerDistance else Float.MAX_VALUE
-                    }
-                    if (matchingLine == null || matchingLine.none { existing ->
-                            val lineTop = matchingLine.minOf { it.bounds.top }
-                            val lineBottom = matchingLine.maxOf { it.bounds.bottom }
-                            val overlap = (minOf(lineBottom, bounds.bottom) - maxOf(lineTop, bounds.top))
-                                .coerceAtLeast(0f)
-                            val minHeight = minOf(lineBottom - lineTop, bounds.height()).coerceAtLeast(1f)
-                            val centerDistance = abs((lineTop + lineBottom) / 2f - bounds.centerY())
-                            overlap / minHeight >= 0.35f ||
-                                centerDistance <= max(bounds.height(), lineBottom - lineTop) * 0.35f
-                        }) {
-                        columnLines += mutableListOf(word)
-                    } else {
-                        matchingLine += word
-                    }
-                }
-                columnLines.sortedBy { line -> line.map { it.bounds.centerY() }.average() }
-                    .flatMap { line -> line.sortedBy { it.bounds.left } }
-            }
+        val columns = splitIntoColumns(allWords)
+        // RTL documents read the right column first.
+        val orderedColumns = if (isRtlText(allWords.joinToString("") { it.text })) {
+            columns.asReversed()
+        } else {
+            columns
+        }
+        val sorted = orderedColumns.flatMap { columnWords ->
+            groupWordsIntoLines(columnWords).flatMap { line -> orderLineWords(line) }
+        }
         val firstIndex = sorted.indexOfFirst { it.id == startWord.id }
         val lastIndex = sorted.indexOfFirst { it.id == endWord.id }
         if (firstIndex == -1 || lastIndex == -1) return listOf(startWord)

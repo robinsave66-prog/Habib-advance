@@ -215,6 +215,12 @@ fun PdfViewerScreen(
                         val state = uiState as ViewerUiState.Loaded
 
                         if (isSearchActive) {
+                            if (state.isSearching) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp).testTag("viewer_search_progress"),
+                                    strokeWidth = 2.dp
+                                )
+                            }
                             if (state.searchMatches.isNotEmpty()) {
                                 Text(
                                     text = "${state.currentMatchIndex + 1}/${state.searchMatches.size}",
@@ -568,7 +574,15 @@ fun PdfViewerScreen(
                 ) {
                     val pageWidth = maxWidth * zoomScale
                     val density = LocalDensity.current
-                    val pageWidthPx = with(density) { pageWidth.toPx().toInt() }.coerceIn(600, 3200)
+                    // Quantize the render width into 256px buckets: pinch zoom
+                    // changes zoomScale every frame, and keying renders on the
+                    // exact width re-rendered every visible page per frame.
+                    // The displayed width still tracks the pinch continuously;
+                    // only bitmap resolution steps, and the previous bitmap
+                    // stays on screen (produceState retains it) until the
+                    // sharper render lands.
+                    val rawPageWidthPx = with(density) { pageWidth.toPx().toInt() }
+                    val pageWidthPx = (((rawPageWidthPx + 255) / 256) * 256).coerceIn(600, 3200)
 
                     Row(
                         modifier = Modifier
@@ -586,7 +600,10 @@ fun PdfViewerScreen(
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                items(state.totalPages, key = { it }) { pageIndex ->
+                                // Key by document as well as page so switching
+                                // documents resets page state instead of showing
+                                // the previous document's bitmap as a placeholder.
+                                items(state.totalPages, key = { "${documentUri}_$it" }) { pageIndex ->
                                     val dimensions = viewModel.getPageDimensions(pageIndex) ?: Pair(595, 842)
                                     val pageAspectRatio = dimensions.first.toFloat()
                                         .coerceAtLeast(100f) / dimensions.second.toFloat().coerceAtLeast(100f)
@@ -594,8 +611,9 @@ fun PdfViewerScreen(
 
                                     val pageBitmap by produceState<Bitmap?>(
                                         initialValue = null,
-                                        key1 = pageIndex,
-                                        key2 = pageWidthPx
+                                        key1 = documentUri.toString(),
+                                        key2 = pageIndex,
+                                        key3 = pageWidthPx
                                     ) {
                                         value = viewModel.renderPageBitmap(pageIndex, pageWidthPx, targetHeightPx)
                                     }
@@ -665,6 +683,25 @@ fun PdfViewerScreen(
                                 }
                             }
                         }
+                    }
+                }
+
+                if (state.searchError != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(innerPadding)
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
+                            .testTag("viewer_search_error")
+                    ) {
+                        Text(
+                            text = "Search failed: ${state.searchError}",
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
                     }
                 }
 

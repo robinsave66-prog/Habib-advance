@@ -3,6 +3,8 @@ package com.example.engine.pdfbox
 import android.content.Context
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
+import com.example.engine.editor.PdfHighlightRect
+import com.example.engine.editor.PdfTextHighlight
 import com.example.engine.editor.TextElement
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.contentstream.operator.Operator
@@ -17,12 +19,14 @@ import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.ByteArrayInputStream
 import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
@@ -266,5 +270,153 @@ class PdfBoxOverlayExportEngineTest {
         }
         assertTrue(duplicated.exists())
         assertTrue(output.length() > 0L)
+    }
+
+    @Test
+    fun wrapLatinTextWrapsWordsNewlinesAndLongWords() {
+        val measure = { text: String -> text.length * 10f }
+        assertEquals(
+            listOf("alpha beta", "gamma", "delta", "epsilon"),
+            wrapLatinText("alpha beta gamma\ndelta epsilon", 110f, measure)
+        )
+        assertEquals(
+            listOf("abcd", "efgh", "ij"),
+            wrapLatinText("abcdefghij", 40f, measure)
+        )
+        assertEquals(listOf("one", "", "two"), wrapLatinText("one\n\ntwo", 100f, measure))
+    }
+
+    @Test
+    fun readBytesLimitedRejectsOversizedImage() {
+        assertEquals(4, readBytesLimited(ByteArrayInputStream(ByteArray(4)), 4).size)
+        assertThrows(IllegalArgumentException::class.java) {
+            readBytesLimited(ByteArrayInputStream(ByteArray(5)), 4)
+        }
+    }
+
+    @Test
+    fun exportWrapsLongLatinTextInsideBox() = runBlocking {
+        val overlay = TextElement(
+            pageIndex = 0,
+            x = 40f,
+            y = 80f,
+            width = 90f,
+            height = 80f,
+            text = "alpha beta gamma delta epsilon zeta",
+            fontSizePt = 12f
+        )
+        val output = engine.export(
+            Uri.fromFile(source),
+            mapOf(0 to listOf(overlay)),
+            "wrapped-latin-overlay-test.pdf"
+        )
+        PDDocument.load(output).use { result ->
+            val extracted = PDFTextStripper().getText(result)
+            listOf("alpha", "beta", "gamma", "delta", "epsilon", "zeta").forEach { word ->
+                assertTrue("Wrapped word $word must be exported", extracted.contains(word))
+            }
+        }
+        Unit
+    }
+
+    @Test
+    fun exportHonoursCropBoxOffsetAndNegatesEditorRotation() = runBlocking {
+        val croppedSource = File(context.cacheDir, "vector-export-cropped-source.pdf")
+        PDDocument().use { document ->
+            val page = PDPage(PDRectangle(420f, 600f))
+            page.cropBox = PDRectangle(40f, 50f, 300f, 400f)
+            document.addPage(page)
+            document.save(croppedSource)
+        }
+        val overlay = TextElement(
+            pageIndex = 0,
+            x = 10f,
+            y = 20f,
+            width = 100f,
+            height = 24f,
+            rotationDegrees = 30f,
+            text = "Cropped overlay",
+            fontSizePt = 12f
+        )
+        val output = engine.export(
+            Uri.fromFile(croppedSource),
+            mapOf(0 to listOf(overlay)),
+            "cropped-rotated-overlay-test.pdf"
+        )
+        PDDocument.load(output).use { result ->
+            val page = result.getPage(0)
+            assertEquals(40f, page.cropBox.lowerLeftX, 0.01f)
+            val parser = PDFStreamParser(page)
+            parser.parse()
+            val tokens = parser.tokens
+            val matrices = tokens.indices
+                .filter { (tokens[it] as? Operator)?.name == "cm" && it >= 6 }
+                .map { index ->
+                    (index - 6 until index).map { (tokens[it] as COSNumber).floatValue() }
+                }
+            assertTrue(
+                "Element must be translated by the CropBox origin: $matrices",
+                matrices.any {
+                    kotlin.math.abs(it[4] - 50f) < 0.01f && kotlin.math.abs(it[5] - 406f) < 0.01f
+                }
+            )
+            assertTrue(
+                "Clockwise editor rotation must become a counter-clockwise PDF angle: $matrices",
+                matrices.any {
+                    kotlin.math.abs(it[0] - 0.866f) < 0.01f && kotlin.math.abs(it[1] + 0.5f) < 0.01f
+                }
+            )
+        }
+        croppedSource.delete()
+        Unit
+    }
+
+    @Test
+    fun exportMergesHighlightsPreservingUnknownAndDeletingOnlyRemoved() = runBlocking {
+        val highlightEngine = PdfTextHighlightAnnotationEngine(context)
+        val existing = PdfTextHighlight(
+            pageIndex = 0,
+            color = 0xFFFFFF00L,
+            bounds = listOf(PdfHighlightRect(40f, 50f, 160f, 70f))
+        )
+        val withExisting = File(context.cacheDir, "highlight-merge-source.pdf")
+        PDDocument.load(source).use { document ->
+            highlightEngine.appendHighlights(document, mapOf(0 to listOf(existing)))
+            document.save(withExisting)
+        }
+        val added = PdfTextHighlight(
+            pageIndex = 0,
+            color = 0xFF8BC34AL,
+            bounds = listOf(PdfHighlightRect(40f, 90f, 160f, 110f))
+        )
+        // Editor only knows the new highlight: the existing one must be preserved.
+        val merged = engine.export(
+            Uri.fromFile(withExisting),
+            emptyMap(),
+            "highlight-merge-test.pdf",
+            highlightsByPage = mapOf(0 to listOf(added))
+        )
+        assertEquals(2, highlightEngine.readHighlights(Uri.fromFile(merged))[0]?.size)
+        // Re-exporting the same editor highlight must not duplicate it.
+        val mergedAgain = engine.export(
+            Uri.fromFile(merged),
+            emptyMap(),
+            "highlight-merge-again-test.pdf",
+            highlightsByPage = mapOf(0 to listOf(added))
+        )
+        assertEquals(2, highlightEngine.readHighlights(Uri.fromFile(mergedAgain))[0]?.size)
+        // Explicit removal deletes only the removed highlight.
+        val removedOutput = engine.export(
+            Uri.fromFile(mergedAgain),
+            emptyMap(),
+            "highlight-removed-test.pdf",
+            highlightsByPage = mapOf(0 to listOf(added)),
+            removedHighlightsByPage = mapOf(0 to listOf(existing))
+        )
+        val remaining = highlightEngine.readHighlights(Uri.fromFile(removedOutput))[0].orEmpty()
+        assertEquals(1, remaining.size)
+        assertEquals(90f, remaining.single().bounds.single().top, 0.1f)
+        withExisting.delete()
+        Unit
     }
 }

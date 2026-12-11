@@ -19,6 +19,7 @@ import com.example.engine.editor.PdfTextHighlight
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
 import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
 import com.tom_roush.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState
@@ -28,6 +29,8 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
+import java.util.UUID
 
 /**
  * Appends editor objects to the original PDF page content streams.
@@ -44,10 +47,11 @@ class PdfBoxOverlayExportEngine(private val context: Context) {
         sourceUri: Uri,
         elementsByPage: Map<Int, List<EditorElement>>,
         outputFileName: String,
-        highlightsByPage: Map<Int, List<PdfTextHighlight>> = emptyMap()
+        highlightsByPage: Map<Int, List<PdfTextHighlight>> = emptyMap(),
+        removedHighlightsByPage: Map<Int, List<PdfTextHighlight>> = emptyMap()
     ): File = withContext(Dispatchers.IO) {
         PDFBoxResourceLoader.init(context)
-        val source = File(context.cacheDir, "overlay-export-${System.currentTimeMillis()}.pdf")
+        val source = File(context.cacheDir, "overlay-export-${UUID.randomUUID()}.pdf")
         val output = createOutputFile(outputFileName)
         try {
             context.contentResolver.openInputStream(sourceUri)?.use { input ->
@@ -72,13 +76,13 @@ class PdfBoxOverlayExportEngine(private val context: Context) {
                                     document,
                                     stream,
                                     page.mediaBox.height,
-                                    mapRotatedDisplayElementToPdf(element, page.mediaBox.width, page.mediaBox.height, page.rotation)
+                                    mapRotatedDisplayElementToPdf(element, page.cropBox, page.mediaBox.height, page.rotation)
                                 )
                             }
                         }
                     }
                 }
-                highlightAnnotationEngine.appendHighlights(document, highlightsByPage)
+                highlightAnnotationEngine.appendHighlights(document, highlightsByPage, removedHighlightsByPage)
                 highlightAnnotationEngine.saveWithFreshDocumentCopy(document, output)
             }
             output
@@ -91,33 +95,47 @@ class PdfBoxOverlayExportEngine(private val context: Context) {
     }
 
     /**
-     * Editor coordinates follow the page orientation shown by PdfRenderer. PDF content
-     * streams use the unrotated media-box coordinate system, so undo the page rotation
-     * before appending overlay operators. Page rotation is then applied by the PDF viewer
-     * to both the original content and these overlays.
+     * Editor coordinates follow the page orientation shown by PdfRenderer (display
+     * space: CropBox size, rotation applied, origin top-left, rotation clockwise).
+     * PDF content streams use unrotated content space (origin at the MediaBox
+     * lower-left as drawn by [drawElement], y up, rotation counter-clockwise).
+     *
+     * The element keeps its own width/height and is rotated as a whole around its
+     * centre; only the centre is mapped through the page rotation/CropBox offset.
+     * Swapping width/height instead would distort asymmetric content (text lines,
+     * signature paths, arrows). The mapped rotation is `pageRotation -
+     * element.rotationDegrees`: the editor angle is clockwise in display space,
+     * while Matrix.getRotateInstance takes a counter-clockwise angle in content
+     * space, so the sign must be negated (for an unrotated page this is simply
+     * `-element.rotationDegrees`).
      */
     private fun mapRotatedDisplayElementToPdf(
         element: EditorElement,
-        pageWidth: Float,
-        pageHeight: Float,
+        cropBox: PDRectangle,
+        mediaBoxHeight: Float,
         pageRotation: Int
     ): EditorElement {
         val rotation = ((pageRotation % 360) + 360) % 360
-        val mapped = when (rotation) {
-            90 -> element
-                .copyWithPosition(element.y, pageHeight - element.x - element.width)
-                .copyWithSize(element.height, element.width)
-            180 -> element
-                .copyWithPosition(
-                    pageWidth - element.x - element.width,
-                    pageHeight - element.y - element.height
-                )
-            270 -> element
-                .copyWithPosition(pageWidth - element.y - element.height, element.x)
-                .copyWithSize(element.height, element.width)
-            else -> element
+        val cx = cropBox.lowerLeftX
+        val cy = cropBox.lowerLeftY
+        val w = cropBox.width
+        val h = cropBox.height
+        val centerDisplayX = element.x + element.width / 2f
+        val centerDisplayY = element.y + element.height / 2f
+        // Display point (u right, v down from CropBox top-left after rotation)
+        // to unrotated content point (x right, y up).
+        val (centerContentX, centerContentY) = when (rotation) {
+            90 -> (cx + centerDisplayY) to (cy + centerDisplayX)
+            180 -> (cx + w - centerDisplayX) to (cy + centerDisplayY)
+            270 -> (cx + w - centerDisplayY) to (cy + h - centerDisplayX)
+            else -> (cx + centerDisplayX) to (cy + h - centerDisplayY)
         }
-        return if (rotation == 0) mapped else mapped.copyWithRotation(element.rotationDegrees - rotation)
+        return element
+            .copyWithPosition(
+                centerContentX - element.width / 2f,
+                mediaBoxHeight - centerContentY - element.height / 2f
+            )
+            .copyWithRotation(rotation - element.rotationDegrees)
     }
 
     private fun drawElement(
@@ -176,44 +194,54 @@ class PdfBoxOverlayExportEngine(private val context: Context) {
             element.isItalic -> PDType1Font.HELVETICA_OBLIQUE
             else -> PDType1Font.HELVETICA
         }
-        val textWidth = try {
-            font.getStringWidth(element.text) / 1000f * element.fontSizePt
+        val fontSize = element.fontSizePt.coerceAtLeast(1f)
+        fun measure(text: String): Float = try {
+            font.getStringWidth(text) / 1000f * fontSize
         } catch (error: Exception) {
             throw IllegalArgumentException(
                 "The built-in PDF font cannot encode this text. Bengali export needs a compatible embedded font.",
                 error
             )
         }
-        val x = when (element.textAlign.uppercase()) {
-            "CENTER" -> ((element.width - textWidth) / 2f).coerceAtLeast(0f)
-            "RIGHT" -> (element.width - textWidth).coerceAtLeast(0f)
-            else -> 0f
-        }
+        // The editor wraps text inside its box; export must do the same instead of
+        // drawing one overflowing line (and must honour explicit newlines).
+        val lines = wrapLatinText(element.text, element.width.coerceAtLeast(1f), ::measure)
         setFillColor(stream, element.textColor)
-        stream.beginText()
-        stream.setFont(font, element.fontSizePt.coerceAtLeast(1f))
-        stream.newLineAtOffset(x, (element.height - element.fontSizePt).coerceAtLeast(0f))
-        try {
-            stream.showText(element.text)
-        } catch (error: Exception) {
-            throw IllegalArgumentException(
-                "The built-in PDF font cannot encode this text. Bengali/Arabic export needs a compatible embedded font.",
-                error
-            )
-        } finally {
-            stream.endText()
-        }
-        if (element.isUnderline) {
-            setStrokeColor(stream, element.textColor)
-            stream.setLineWidth((element.fontSizePt / 16f).coerceAtLeast(0.5f))
-            val y = (element.height - element.fontSizePt - 2f).coerceAtLeast(0f)
-            stream.moveTo(x, y)
-            stream.lineTo((x + textWidth).coerceAtMost(element.width), y)
-            stream.stroke()
+        val lineHeight = fontSize * 1.2f
+        var baseline = (element.height - fontSize).coerceAtLeast(0f)
+        lines.forEach { line ->
+            val lineWidth = measure(line)
+            val x = when (element.textAlign.uppercase()) {
+                "CENTER" -> ((element.width - lineWidth) / 2f).coerceAtLeast(0f)
+                "RIGHT" -> (element.width - lineWidth).coerceAtLeast(0f)
+                else -> 0f
+            }
+            if (line.isNotEmpty()) {
+                stream.beginText()
+                stream.setFont(font, fontSize)
+                stream.newLineAtOffset(x, baseline)
+                try {
+                    stream.showText(line)
+                } catch (error: Exception) {
+                    throw IllegalArgumentException(
+                        "The built-in PDF font cannot encode this text. Bengali/Arabic export needs a compatible embedded font.",
+                        error
+                    )
+                } finally {
+                    stream.endText()
+                }
+                if (element.isUnderline) {
+                    setStrokeColor(stream, element.textColor)
+                    stream.setLineWidth((fontSize / 16f).coerceAtLeast(0.5f))
+                    val y = (baseline - 2f).coerceAtLeast(0f)
+                    stream.moveTo(x, y)
+                    stream.lineTo((x + lineWidth).coerceAtMost(element.width), y)
+                    stream.stroke()
+                }
+            }
+            baseline -= lineHeight
         }
     }
-
-
 
     private fun drawComplexScriptTextImage(
         document: PDDocument,
@@ -223,13 +251,19 @@ class PdfBoxOverlayExportEngine(private val context: Context) {
         require(element.width > 0f && element.height > 0f) {
             "Bengali text needs a text box with positive width and height."
         }
-        val scale = 3
+        // Cap raster size so a huge text box cannot exhaust memory; scale down
+        // instead of failing so the text still exports.
+        val maxScale = kotlin.math.sqrt(
+            MAX_TEXT_BITMAP_PIXELS.toDouble() /
+                (element.width.toDouble() * element.height.toDouble())
+        ).toFloat()
+        val scale = minOf(3f, maxScale).coerceAtLeast(0.1f)
         val bitmapWidth = (element.width * scale).toInt().coerceAtLeast(1)
         val bitmapHeight = (element.height * scale).toInt().coerceAtLeast(1)
         val bitmap = Bitmap.createBitmap(bitmapWidth, bitmapHeight, Bitmap.Config.ARGB_8888)
         try {
             val canvas = Canvas(bitmap)
-            canvas.scale(scale.toFloat(), scale.toFloat())
+            canvas.scale(scale, scale)
             element.backgroundColor?.let { background ->
                 val backgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = background.toInt()
@@ -360,8 +394,9 @@ class PdfBoxOverlayExportEngine(private val context: Context) {
     }
 
     private fun drawImage(document: PDDocument, stream: PDPageContentStream, element: ImageElement) {
-        val bytes = context.contentResolver.openInputStream(Uri.parse(element.imageUri))?.use { it.readBytes() }
-            ?: throw IllegalArgumentException("Cannot read the inserted image.")
+        val bytes = context.contentResolver.openInputStream(Uri.parse(element.imageUri))?.use {
+            readBytesLimited(it, MAX_IMAGE_BYTES)
+        } ?: throw IllegalArgumentException("Cannot read the inserted image.")
         val image = PDImageXObject.createFromByteArray(document, bytes, "editor-image")
         stream.drawImage(image, 0f, 0f, element.width, element.height)
     }
@@ -392,6 +427,11 @@ class PdfBoxOverlayExportEngine(private val context: Context) {
         )
     }
 
+    private companion object {
+        const val MAX_IMAGE_BYTES = 25L * 1024 * 1024
+        const val MAX_TEXT_BITMAP_PIXELS = 16_000_000L
+    }
+
     private fun createOutputFile(fileName: String): File {
         val directory = File(context.filesDir, "documents").apply { if (!exists()) mkdirs() }
         val base = fileName.trim().replace(Regex("[^A-Za-z0-9._-]+"), "_")
@@ -404,4 +444,66 @@ class PdfBoxOverlayExportEngine(private val context: Context) {
         }
         return candidate
     }
+}
+
+/** Reads at most [maxBytes] from [input]; throws instead of exhausting memory on huge images. */
+internal fun readBytesLimited(input: InputStream, maxBytes: Long): ByteArray {
+    require(maxBytes > 0) { "Image size limit must be positive." }
+    val output = ByteArrayOutputStream()
+    val buffer = ByteArray(64 * 1024)
+    var total = 0L
+    while (true) {
+        val read = input.read(buffer)
+        if (read < 0) break
+        total += read
+        require(total <= maxBytes) {
+            "The inserted image is larger than ${maxBytes / (1024 * 1024)} MB and cannot be exported safely."
+        }
+        output.write(buffer, 0, read)
+    }
+    return output.toByteArray()
+}
+
+/**
+ * Word-wraps [text] to [maxWidth] using [measure], honouring explicit newlines
+ * and hard-breaking words longer than a whole line. Blank paragraphs produce a
+ * blank line so vertical spacing is preserved.
+ */
+internal fun wrapLatinText(text: String, maxWidth: Float, measure: (String) -> Float): List<String> {
+    val lines = mutableListOf<String>()
+    text.split("\n").forEach { paragraph ->
+        val words = paragraph.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (words.isEmpty()) {
+            lines += ""
+            return@forEach
+        }
+        var current = ""
+        fun flush() {
+            if (current.isNotEmpty()) {
+                lines += current
+                current = ""
+            }
+        }
+        words.forEach { word ->
+            var remaining = word
+            while (measure(remaining) > maxWidth && remaining.length > 1) {
+                // Hard-break an over-long word at the widest fitting prefix.
+                var fit = 1
+                while (fit < remaining.length && measure(remaining.substring(0, fit + 1)) <= maxWidth) fit++
+                flush()
+                lines += remaining.substring(0, fit)
+                remaining = remaining.substring(fit)
+            }
+            current = when {
+                current.isEmpty() -> remaining
+                measure("$current $remaining") <= maxWidth -> "$current $remaining"
+                else -> {
+                    flush()
+                    remaining
+                }
+            }
+        }
+        flush()
+    }
+    return lines.ifEmpty { listOf("") }
 }

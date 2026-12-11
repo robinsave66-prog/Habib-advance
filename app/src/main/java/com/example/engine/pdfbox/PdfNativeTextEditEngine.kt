@@ -22,6 +22,7 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.util.UUID
 
 /**
  * Conservative native PDF text replacement.
@@ -70,7 +71,7 @@ class PdfNativeTextEditEngine(private val context: Context) {
         }
 
         PDFBoxResourceLoader.init(context)
-        val source = File(context.cacheDir, "native-text-edit-${System.currentTimeMillis()}.pdf")
+        val source = File(context.cacheDir, "native-text-edit-${UUID.randomUUID()}.pdf")
         val output = createOutputFile(outputFileName)
         try {
             context.contentResolver.openInputStream(sourceUri)?.use { input ->

@@ -330,6 +330,7 @@ class PdfNativeTextEditEngineTest {
             document.save(secretSource)
         }
 
+        File(context.filesDir, "documents/native-text-edit-secret-output.pdf").delete()
         val output = engine.replaceText(
             Uri.fromFile(secretSource), 0, secret, "REPLACEDTOKEN",
             "native-text-edit-secret-output.pdf"

@@ -306,6 +306,77 @@ class PdfSecureRedactionInstrumentedTest {
         }
     }
 
+@Test
+    fun redactionOnRotatedCroppedPageLandsWhereSelected() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        PDFBoxResourceLoader.init(context)
+        val source = File(context.cacheDir, "redaction-rotated-crop-source.pdf")
+        var output: File? = null
+        PDDocument().use { document ->
+            val page = PDPage(PDRectangle(300f, 400f))
+            page.cropBox = PDRectangle(50f, 60f, 200f, 250f)
+            page.rotation = 90
+            document.addPage(page)
+            PDPageContentStream(document, page).use { stream ->
+                // Display left half (u < 125) is content y in [60, 185] at rotation 90.
+                stream.setNonStrokingColor(255, 0, 0)
+                stream.addRect(50f, 60f, 200f, 125f)
+                stream.fill()
+            }
+            document.save(source)
+        }
+        try {
+            output = PdfSecureRedactionEngine(context).redact(
+                Uri.fromFile(source),
+                mapOf(0 to listOf(RectF(10f, 10f, 60f, 60f))),
+                "instrumented-rotated-crop-redacted"
+            )
+            ParcelFileDescriptor.open(requireNotNull(output), ParcelFileDescriptor.MODE_READ_ONLY)
+                .use { descriptor ->
+                    PdfRenderer(descriptor).use { renderer ->
+                        val page = renderer.openPage(0)
+                        try {
+                            assertTrue(page.width == 250 && page.height == 200)
+                            val bitmap = Bitmap.createBitmap(
+                                page.width, page.height, Bitmap.Config.ARGB_8888
+                            )
+                            try {
+                                page.render(
+                                    bitmap, null, null,
+                                    PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY
+                                )
+                                fun assertPixel(x: Int, y: Int, check: (Int) -> Boolean, label: String) {
+                                    val pixel = bitmap.getPixel(x, y)
+                                    assertTrue(
+                                        "$label at ($x,$y): ${Integer.toHexString(pixel)}",
+                                        check(pixel)
+                                    )
+                                }
+                                assertPixel(35, 35, {
+                                    Color.red(it) <= 32 && Color.green(it) <= 32 && Color.blue(it) <= 32
+                                }, "Selected area must be black")
+                                assertPixel(100, 100, {
+                                    Color.red(it) >= 200 && Color.green(it) <= 60
+                                }, "Unselected display-left area must stay red")
+                                assertPixel(200, 100, {
+                                    Color.red(it) >= 200 && Color.green(it) >= 200 &&
+                                        Color.blue(it) >= 200
+                                }, "Display-right area must stay white")
+                            } finally {
+                                bitmap.recycle()
+                            }
+                        } finally {
+                            page.close()
+                        }
+                    }
+                }
+        } finally {
+            source.delete()
+            output?.delete()
+        }
+    }
+
+
     /** Scans raw bytes, hex-encoded forms and every inflated stream for [secret]. */
     private fun assertSecretAbsentFromSavedPdf(file: File, secret: String) {
         val bytes = file.readBytes()

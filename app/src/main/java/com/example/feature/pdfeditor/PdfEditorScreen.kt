@@ -89,6 +89,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -612,6 +613,29 @@ fun PdfEditorScreen(
                         ) { Text("Return to PDF") }
                     }
                 }
+                is EditorUiStatus.Warning -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(24.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "Warning",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(text = s.message, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Button(
+                            onClick = { viewModel.resetExportStatus() },
+                            modifier = Modifier.testTag("pdf_warning_return_button")
+                        ) { Text("Return to PDF") }
+                    }
+                }
                 is EditorUiStatus.Loaded -> {
                     val docInfo = s.documentInfo
                     val totalPages = docInfo.pageCount
@@ -814,30 +838,42 @@ fun PdfEditorScreen(
                             ) {
                                 Box(modifier = Modifier.fillMaxSize()) {
                                     // 1. Rendered PDF Background Layer
-                                    val pageBitmap by produceState<Bitmap?>(
-                                        initialValue = null,
-                                        currentPage,
-                                        fittedWidthPx.toInt()
-                                    ) {
-                                        value = viewModel.renderPageBitmap(
+                                    // Key on document identity (docInfo.uri changes
+                                    // when the editor reopens an edited/rotated/
+                                    // page-deleted copy) plus page count, not just
+                                    // page+width: otherwise the previous document's
+                                    // or pre-edit page bitmap stayed on screen.
+                                    // key() also resets produceState so a stale
+                                    // bitmap is replaced by the placeholder while
+                                    // the current page renders.
+                                    key(docInfo.uri.toString(), totalPages, currentPage) {
+                                        val pageBitmap by produceState<Bitmap?>(
+                                            initialValue = null,
+                                            docInfo.uri.toString(),
+                                            totalPages,
                                             currentPage,
-                                            fittedWidthPx.toInt(),
-                                            fittedHeightPx.toInt()
-                                        )
-                                    }
-
-                                    if (pageBitmap != null) {
-                                        Image(
-                                            bitmap = pageBitmap!!.asImageBitmap(),
-                                            contentDescription = "PDF Page ${currentPage + 1}",
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    } else {
-                                        Box(
-                                            modifier = Modifier.fillMaxSize(),
-                                            contentAlignment = Alignment.Center
+                                            fittedWidthPx.toInt()
                                         ) {
-                                            CircularProgressIndicator(modifier = Modifier.size(32.dp), strokeWidth = 2.dp)
+                                            value = viewModel.renderPageBitmap(
+                                                currentPage,
+                                                fittedWidthPx.toInt(),
+                                                fittedHeightPx.toInt()
+                                            )
+                                        }
+
+                                        if (pageBitmap != null) {
+                                            Image(
+                                                bitmap = pageBitmap!!.asImageBitmap(),
+                                                contentDescription = "PDF Page ${currentPage + 1}",
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            Box(
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                CircularProgressIndicator(modifier = Modifier.size(32.dp), strokeWidth = 2.dp)
+                                            }
                                         }
                                     }
 

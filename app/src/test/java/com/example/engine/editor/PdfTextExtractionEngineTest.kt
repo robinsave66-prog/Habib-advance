@@ -12,6 +12,8 @@ import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -359,5 +361,165 @@ class PdfTextExtractionEngineTest {
             ).map { it.text }
         )
     }
+
+
+    private fun glyph(text: String, left: Float, baseline: Float = 24f, width: Float = 7f) =
+        PdfTextExtractionEngine.GlyphBox(
+            text = text, left = left, top = baseline - 12f, right = left + width,
+            bottom = baseline, baseline = baseline, fontSizePt = 12f
+        )
+
+    @Test
+    fun glyphGroupingSplitsWordsAtHorizontalGapsWithoutEncodedSpaces() {
+        // "Hello" and "World" with no space glyph, only a space-sized gap;
+        // plus a far column on the same baseline. All three used to merge.
+        val glyphs = mutableListOf<PdfTextExtractionEngine.GlyphBox>()
+        "Hello".forEachIndexed { i, ch -> glyphs += glyph(ch.toString(), i * 7f) }
+        "World".forEachIndexed { i, ch -> glyphs += glyph(ch.toString(), 42f + i * 7f) }
+        "Right".forEachIndexed { i, ch -> glyphs += glyph(ch.toString(), 220f + i * 7f) }
+
+        val words = PdfTextExtractionEngine.groupGlyphsIntoWords(glyphs, 0)
+
+        assertEquals(listOf("Hello", "World", "Right"), words.map { it.text })
+    }
+
+    @Test
+    fun glyphGroupingKeepsContiguousLettersAsOneWord() {
+        val glyphs = "Habib".mapIndexed { i, ch -> glyph(ch.toString(), i * 7f) }
+        val words = PdfTextExtractionEngine.groupGlyphsIntoWords(glyphs, 0)
+        assertEquals(listOf("Habib"), words.map { it.text })
+    }
+
+    @Test
+    fun glyphGroupingOrdersArabicRunsRightToLeftInLogicalOrder() {
+        // Logical text: "\u0633\u0644\u0627\u0645 \u0639\u0627\u0644\u0645" (two Arabic words).
+        // On the page the first word is rightmost and each word's glyphs run
+        // right-to-left, so visual left-to-right glyph order is reversed.
+        val firstWordVisual = listOf("\u0645", "\u0627", "\u0644", "\u0633")
+        val secondWordVisual = listOf("\u0645", "\u0644", "\u0627", "\u0639")
+        val glyphs = mutableListOf<PdfTextExtractionEngine.GlyphBox>()
+        secondWordVisual.forEachIndexed { i, ch -> glyphs += glyph(ch, 40f + i * 10f, width = 9f) }
+        firstWordVisual.forEachIndexed { i, ch -> glyphs += glyph(ch, 100f + i * 10f, width = 9f) }
+
+        val words = PdfTextExtractionEngine.groupGlyphsIntoWords(glyphs, 0)
+
+        assertEquals(
+            listOf("\u0633\u0644\u0627\u0645", "\u0639\u0627\u0644\u0645"),
+            words.map { it.text }
+        )
+        // Range selection over the same words keeps RTL reading order.
+        assertEquals(
+            words.map { it.text },
+            PdfTextExtractionEngine.getWordsInRange(words[1], words[0], words).map { it.text }
+        )
+    }
+
+    @Test
+    fun nativeTextSufficiencyThresholdControlsOcrSkip() {
+        fun words(count: Int, text: String) = (0 until count).map {
+            DetectedPdfWord(
+                text = text,
+                bounds = android.graphics.RectF(it * 10f, 0f, it * 10f + 8f, 12f),
+                pageIndex = 0
+            )
+        }
+        assertFalse(PdfTextExtractionEngine.nativeTextIsSufficient(words(24, "abcdef")))
+        assertFalse(PdfTextExtractionEngine.nativeTextIsSufficient(words(25, "a")))
+        assertTrue(PdfTextExtractionEngine.nativeTextIsSufficient(words(25, "abcdef")))
+        assertFalse(PdfTextExtractionEngine.nativeTextIsSufficient(emptyList()))
+    }
+
+    @Test
+    fun detailedExtractionSurfacesParseErrorInsteadOfEmptyPage() {
+        val corrupt = File(context.cacheDir, "corrupt-text-extraction-test.pdf")
+        corrupt.writeBytes("this is not a pdf".toByteArray())
+        runBlocking {
+            val result = PdfTextExtractionEngine.extractWordsFromPageDetailed(
+                context = context, pageBitmap = null, pageIndex = 0,
+                pageWidthPt = 420, pageHeightPt = 600, sourceUri = Uri.fromFile(corrupt)
+            )
+            assertTrue(result.words.isEmpty())
+            assertNotNull("Corrupt PDFs must surface a parse error", result.nativeParseError)
+        }
+        corrupt.delete()
+    }
+
+    @Test
+    fun detailedExtractionReportsNoErrorForGenuinelyBlankPage() {
+        val blank = File(context.cacheDir, "blank-detailed-extraction-test.pdf")
+        PDDocument().use { document ->
+            document.addPage(PDPage(PDRectangle(420f, 600f)))
+            document.save(blank)
+        }
+        runBlocking {
+            val result = PdfTextExtractionEngine.extractWordsFromPageDetailed(
+                context = context, pageBitmap = null, pageIndex = 0,
+                pageWidthPt = 420, pageHeightPt = 600, sourceUri = Uri.fromFile(blank)
+            )
+            assertTrue(result.words.isEmpty())
+            assertNull(result.nativeParseError)
+            assertNull(result.ocrError)
+        }
+        blank.delete()
+    }
+
+    @Test
+    fun ocrIsSkippedWhenNativeTextLayerIsComplete() {
+        val rich = File(context.cacheDir, "rich-native-text-test.pdf")
+        PDDocument().use { document ->
+            val page = PDPage(PDRectangle(612f, 792f))
+            document.addPage(page)
+            PDPageContentStream(document, page).use { stream ->
+                stream.beginText()
+                stream.setFont(PDType1Font.HELVETICA, 12f)
+                stream.newLineAtOffset(40f, 720f)
+                stream.showText((1..30).joinToString(" ") { "word$it" })
+                stream.endText()
+            }
+            document.save(rich)
+        }
+        val bitmap = android.graphics.Bitmap.createBitmap(
+            100, 100, android.graphics.Bitmap.Config.ARGB_8888
+        )
+        runBlocking {
+            val result = PdfTextExtractionEngine.extractWordsFromPageDetailed(
+                context = context, pageBitmap = bitmap, pageIndex = 0,
+                pageWidthPt = 612, pageHeightPt = 792, sourceUri = Uri.fromFile(rich)
+            )
+            assertTrue(result.words.size >= 25)
+            assertTrue("No OCR words should be merged in", result.words.none { it.isOcr })
+            assertNull(result.ocrError)
+        }
+        bitmap.recycle()
+        rich.delete()
+    }
+
+    @Test
+    fun multiLineSelectionRedactsPerLineNotOneUnionBox() {
+        fun word(text: String, left: Float, top: Float, right: Float) = DetectedPdfWord(
+            text = text,
+            bounds = android.graphics.RectF(left, top, right, top + 14f),
+            pageIndex = 0, isOcr = true
+        )
+        val selected = listOf(
+            word("first", 10f, 10f, 40f),
+            word("line", 45f, 10f, 75f),
+            word("second", 10f, 40f, 55f)
+        )
+        val boxes = PdfTextExtractionEngine.selectionRedactionBoxes(selected)
+        assertEquals(2, boxes.size)
+        assertEquals(24f, boxes[0].bottom, 0.01f)
+        assertEquals(40f, boxes[1].top, 0.01f)
+        // Nothing between the lines (y=30) may be covered.
+        assertTrue(boxes.none { it.top <= 30f && it.bottom >= 30f })
+
+        // Disjoint selections on one line stay separate boxes too.
+        val disjoint = PdfTextExtractionEngine.selectionRedactionBoxes(
+            listOf(word("left", 10f, 10f, 40f), word("right", 220f, 10f, 260f))
+        )
+        assertEquals(2, disjoint.size)
+        assertTrue(disjoint.none { it.left < 100f && it.right > 100f })
+    }
+
 
 }

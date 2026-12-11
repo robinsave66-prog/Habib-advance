@@ -9,13 +9,21 @@ import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.contentstream.operator.Operator
+import com.tom_roush.pdfbox.cos.COSArray
+import com.tom_roush.pdfbox.cos.COSDictionary
 import com.tom_roush.pdfbox.cos.COSName
+import com.tom_roush.pdfbox.cos.COSNumber
+import com.tom_roush.pdfbox.cos.COSString
+import com.tom_roush.pdfbox.pdfparser.PDFStreamParser
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
 import com.tom_roush.pdfbox.pdmodel.PDResources
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
+import com.tom_roush.pdfbox.pdmodel.graphics.form.PDFormXObject
 import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
+import com.tom_roush.pdfbox.util.Matrix
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -29,18 +37,29 @@ import kotlin.math.roundToInt
  */
 class PdfSecureRedactionEngine(private val context: Context) {
 
+    /** [hiddenTextWarningPages] are 1-based untouched pages that may still contain extractable hidden text. */
+    data class RedactionResult(val file: File, val hiddenTextWarningPages: List<Int>)
+
     suspend fun redact(
         sourceUri: Uri,
         redactionsByPage: Map<Int, List<RectF>>,
         outputFileName: String,
         fillColor: Int? = Color.BLACK
-    ): File = withContext(Dispatchers.IO) {
+    ): File = redactWithReport(sourceUri, redactionsByPage, outputFileName, fillColor).file
+
+    suspend fun redactWithReport(
+        sourceUri: Uri,
+        redactionsByPage: Map<Int, List<RectF>>,
+        outputFileName: String,
+        fillColor: Int? = Color.BLACK
+    ): RedactionResult = withContext(Dispatchers.IO) {
         require(redactionsByPage.isNotEmpty() && redactionsByPage.values.any { it.isNotEmpty() }) {
             "Select at least one area to redact."
         }
         PDFBoxResourceLoader.init(context)
         val source = File(context.cacheDir, "secure-redaction-source-${System.nanoTime()}.pdf")
         val output = createOutputFile(outputFileName)
+        var hiddenTextWarningPages: List<Int> = emptyList()
         var descriptor: ParcelFileDescriptor? = null
         var renderer: PdfRenderer? = null
         try {
@@ -64,6 +83,15 @@ class PdfSecureRedactionEngine(private val context: Context) {
                 require(sourceDocument.numberOfPages == renderer.pageCount) {
                     "The source PDF page count could not be verified for redaction."
                 }
+                // Untouched pages keep their native content stream (so their visible
+                // text stays searchable). That also keeps any hidden extractable text
+                // on those pages: invisible rendering mode, zero alpha/size, white
+                // text, or optional-content marked text. Detect and report it rather
+                // than implying the whole document was sanitized.
+                hiddenTextWarningPages = pagesWithHiddenText(
+                    sourceDocument,
+                    (0 until sourceDocument.numberOfPages).filter { it !in redactionsByPage }
+                )
                 PDDocument().use { outputDocument ->
                     for (pageIndex in 0 until sourceDocument.numberOfPages) {
                         if (pageIndex !in redactionsByPage) {
@@ -116,7 +144,7 @@ class PdfSecureRedactionEngine(private val context: Context) {
                 }
             }
             require(output.isFile && output.length() > 0L) { "The redacted PDF could not be saved." }
-            output
+            RedactionResult(output, hiddenTextWarningPages)
         } catch (error: Exception) {
             output.delete()
             throw error
@@ -140,6 +168,11 @@ class PdfSecureRedactionEngine(private val context: Context) {
             page.cosObject.removeItem(COSName.METADATA)
             page.cosObject.removeItem(COSName.getPDFName("PieceInfo"))
             page.cosObject.removeItem(COSName.getPDFName("StructParents"))
+            page.cosObject.removeItem(COSName.getPDFName("OC"))
+            page.cosObject.removeItem(COSName.getPDFName("VP"))
+            page.cosObject.removeItem(COSName.getPDFName("Dur"))
+            page.cosObject.removeItem(COSName.getPDFName("Trans"))
+            page.cosObject.removeItem(COSName.getPDFName("Thumb"))
         }
         val catalog = document.documentCatalog.cosObject
         // /AcroForm contains the interactive form field tree. /Names may contain
@@ -160,6 +193,15 @@ class PdfSecureRedactionEngine(private val context: Context) {
         catalog.removeItem(COSName.getPDFName("Perms"))
         catalog.removeItem(COSName.getPDFName("DSS"))
         catalog.removeItem(COSName.getPDFName("Collection"))
+        // Optional-content configuration can define hidden layers whose text would
+        // otherwise survive on untouched pages; page labels/viewer preferences and
+        // legal/requirements entries can carry document-level text or references.
+        catalog.removeItem(COSName.getPDFName("OCProperties"))
+        catalog.removeItem(COSName.getPDFName("PageLabels"))
+        catalog.removeItem(COSName.getPDFName("ViewerPreferences"))
+        catalog.removeItem(COSName.getPDFName("Legal"))
+        catalog.removeItem(COSName.getPDFName("Requirements"))
+        catalog.removeItem(COSName.getPDFName("NeedsRendering"))
         // Remove the complete Info dictionary so title, author, subject, keywords,
         // creator, producer, and custom document properties are not retained.
         document.documentInformation.cosObject.clear()
@@ -371,8 +413,46 @@ class PdfSecureRedactionEngine(private val context: Context) {
                 document, imageBytes.toByteArray(), "redacted-page"
             )
             PDPageContentStream(document, page).use { stream ->
-                stream.drawImage(image, 0f, 0f, widthPoints, heightPoints)
+                drawDisplayRaster(stream, image, page.cropBox, page.rotation, widthPoints, heightPoints)
             }
+        }
+    }
+
+    /**
+     * Draws a raster rendered in display space (PdfRenderer: CropBox size, page
+     * rotation applied, origin top-left) into unrotated PDF content space.
+     * Drawing at (0,0) with display dimensions would double-apply rotation and
+     * ignore a non-zero CropBox origin, misplacing/squashing the page (and the
+     * redaction boxes baked into it). The matrix maps image-local coordinates
+     * (s right, t up from the display bottom edge) back to content coordinates.
+     */
+    internal fun displayRasterTransform(cropBox: PDRectangle, rotation: Int): Matrix {
+        val cx = cropBox.lowerLeftX
+        val cy = cropBox.lowerLeftY
+        val w = cropBox.width
+        val h = cropBox.height
+        return when (((rotation % 360) + 360) % 360) {
+            90 -> Matrix(0f, 1f, -1f, 0f, cx + w, cy)
+            180 -> Matrix(-1f, 0f, 0f, -1f, cx + w, cy + h)
+            270 -> Matrix(0f, -1f, 1f, 0f, cx, cy + h)
+            else -> Matrix(1f, 0f, 0f, 1f, cx, cy)
+        }
+    }
+
+    private fun drawDisplayRaster(
+        stream: PDPageContentStream,
+        image: PDImageXObject,
+        cropBox: PDRectangle,
+        rotation: Int,
+        widthPoints: Float,
+        heightPoints: Float
+    ) {
+        stream.saveGraphicsState()
+        try {
+            stream.transform(displayRasterTransform(cropBox, rotation))
+            stream.drawImage(image, 0f, 0f, widthPoints, heightPoints)
+        } finally {
+            stream.restoreGraphicsState()
         }
     }
 
@@ -407,7 +487,7 @@ class PdfSecureRedactionEngine(private val context: Context) {
                 true,
                 true
             ).use { stream ->
-                stream.drawImage(image, 0f, 0f, widthPoints, heightPoints)
+                drawDisplayRaster(stream, image, page.cropBox, page.rotation, widthPoints, heightPoints)
             }
         }
     }
@@ -432,6 +512,131 @@ class PdfSecureRedactionEngine(private val context: Context) {
         }
     }
 
+    /**
+     * Returns 1-based numbers of [pageIndices] whose content stream shows text in a
+     * way that is extractable but not (reliably) visible: text rendering mode 3
+     * (invisible, e.g. an OCR layer) or 7 (clip only), zero non-stroking alpha,
+     * zero font size, white fill, or optional-content marked content (whose layer
+     * visibility is not preserved by the fresh-document copy). This is a warning
+     * heuristic, not proof of concealment: white text on a dark background and OCR
+     * layers are legitimate, and text clipped/off-page or inside Type3 glyphs is
+     * not detected. Form XObjects are followed (depth-capped, cycle-safe).
+     */
+    internal fun pagesWithHiddenText(document: PDDocument, pageIndices: List<Int>): List<Int> =
+        pageIndices.filter { index ->
+            runCatching {
+                val page = document.getPage(index)
+                val parser = PDFStreamParser(page)
+                parser.parse()
+                streamShowsHiddenText(parser.tokens, page.resources, HiddenTextState(), 0, mutableSetOf())
+            }.getOrDefault(false)
+        }.map { it + 1 }
+
+    private data class HiddenTextState(
+        var renderingMode: Int = 0,
+        var nonStrokingAlpha: Float = 1f,
+        var fontSize: Float = 1f,
+        var whiteFill: Boolean = false,
+        var optionalContentDepth: Int = 0
+    ) {
+        fun copyState() = copy()
+        val isHidden: Boolean
+            get() = renderingMode == 3 || renderingMode == 7 ||
+                nonStrokingAlpha <= 0f || fontSize <= 0f || whiteFill ||
+                optionalContentDepth > 0
+    }
+
+    private fun streamShowsHiddenText(
+        tokens: List<Any>,
+        resources: PDResources?,
+        initial: HiddenTextState,
+        depth: Int,
+        visitedForms: MutableSet<COSDictionary>
+    ): Boolean {
+        var state = initial.copyState()
+        val stack = ArrayDeque<HiddenTextState>()
+        val markedContentStack = ArrayDeque<Boolean>()
+        fun numberAt(index: Int): Float? =
+            (tokens.getOrNull(index) as? COSNumber)?.floatValue()
+        for (index in tokens.indices) {
+            val operator = tokens[index] as? Operator ?: continue
+            when (operator.name) {
+                "q" -> stack.addLast(state.copyState())
+                "Q" -> if (stack.isNotEmpty()) state = stack.removeLast()
+                "Tr" -> numberAt(index - 1)?.let { state.renderingMode = it.toInt() }
+                "Tf" -> numberAt(index - 1)?.let { state.fontSize = it }
+                "rg" -> {
+                    val r = numberAt(index - 3); val g = numberAt(index - 2); val b = numberAt(index - 1)
+                    if (r != null && g != null && b != null) {
+                        state.whiteFill = r >= 0.99f && g >= 0.99f && b >= 0.99f
+                    }
+                }
+                "g" -> numberAt(index - 1)?.let { state.whiteFill = it >= 0.99f }
+                "k" -> {
+                    val values = (1..4).map { numberAt(index - it) }
+                    if (values.all { it != null }) {
+                        state.whiteFill = values.all { (it ?: 1f) <= 0.01f }
+                    }
+                }
+                "gs" -> {
+                    val name = tokens.getOrNull(index - 1) as? COSName
+                    val extState = name?.let {
+                        runCatching { resources?.getExtGState(it) }.getOrNull()
+                    }
+                    extState?.nonStrokingAlphaConstant?.let { state.nonStrokingAlpha = it }
+                }
+                "BDC", "BMC" -> {
+                    val tag = tokens.getOrNull(index - if (operator.name == "BDC") 2 else 1) as? COSName
+                    val properties = if (operator.name == "BDC") tokens.getOrNull(index - 1) else null
+                    val isOptionalContent = tag?.name == "OC" ||
+                        (properties is COSDictionary &&
+                            properties.containsKey(COSName.getPDFName("OC")))
+                    markedContentStack.addLast(isOptionalContent)
+                    if (isOptionalContent) state.optionalContentDepth++
+                }
+                "EMC" -> {
+                    if (markedContentStack.isNotEmpty() && markedContentStack.removeLast()) {
+                        state.optionalContentDepth = (state.optionalContentDepth - 1).coerceAtLeast(0)
+                    }
+                }
+                "Tj", "TJ", "'", "\"" -> {
+                    if (state.isHidden && showsNonEmptyText(tokens, index)) return true
+                }
+                "Do" -> {
+                    if (depth >= MAX_FORM_XOBJECT_DEPTH) continue
+                    val name = tokens.getOrNull(index - 1) as? COSName ?: continue
+                    val xObject = runCatching { resources?.getXObject(name) }.getOrNull()
+                    if (xObject is PDFormXObject && visitedForms.add(xObject.cosObject)) {
+                        val formParser = PDFStreamParser(xObject.cosObject)
+                        formParser.parse()
+                        if (streamShowsHiddenText(
+                                formParser.tokens,
+                                xObject.resources ?: resources,
+                                state,
+                                depth + 1,
+                                visitedForms
+                            )
+                        ) return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    private fun showsNonEmptyText(tokens: List<Any>, operatorIndex: Int): Boolean {
+        fun stringHasText(value: Any?): Boolean =
+            value is COSString && value.bytes.any { it.toInt() !in setOf(0, 9, 10, 13, 32) }
+        val operand = tokens.getOrNull(operatorIndex - 1)
+        if (stringHasText(operand)) return true
+        if (operand is COSArray) {
+            for (i in 0 until operand.size()) {
+                if (stringHasText(operand.getObject(i))) return true
+            }
+        }
+        return false
+    }
+
     private fun createOutputFile(fileName: String): File {
         val directory = File(context.filesDir, "documents").apply { if (!exists()) mkdirs() }
         val base = fileName.trim().replace(Regex("[^A-Za-z0-9._-]+"), "_")
@@ -451,5 +656,6 @@ class PdfSecureRedactionEngine(private val context: Context) {
         const val MAX_BITMAP_PIXELS = 18_000_000L
         const val COMPLEX_BACKGROUND_VARIATION = 18f
         const val REDACTION_EXPANSION_POINTS = 1.5f
+        const val MAX_FORM_XOBJECT_DEPTH = 4
     }
 }

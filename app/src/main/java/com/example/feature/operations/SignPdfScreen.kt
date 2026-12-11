@@ -153,7 +153,7 @@ fun SignPdfScreen(
     var selectedPdfUri by remember { mutableStateOf<Uri?>(null) }
     var selectedPdfName by remember { mutableStateOf<String?>(null) }
     var targetPageToSign by remember { mutableIntStateOf(1) }
-    var signedOutputName by remember { mutableStateOf("Signed_Document_${System.currentTimeMillis() % 10000}.pdf") }
+    var signedOutputName by remember { mutableStateOf("Signature_Stamped_Document_${System.currentTimeMillis() % 10000}.pdf") }
     var isSigning by remember { mutableStateOf(false) }
     var selectedSignatureFile by remember { mutableStateOf<File?>(null) }
     var signatureHorizontalPosition by remember { mutableFloatStateOf(0.78f) }
@@ -163,7 +163,7 @@ fun SignPdfScreen(
     // Universal Result Dialog state
     var resultDialogFile by remember { mutableStateOf<File?>(null) }
     var resultDialogMime by remember { mutableStateOf("application/pdf") }
-    var resultDialogTitle by remember { mutableStateOf("Document Signed!") }
+    var resultDialogTitle by remember { mutableStateOf("Signature Stamp Applied") }
 
     // SAF Document Picker for PDF to Sign
     val pickPdfLauncher = rememberLauncherForActivityResult(
@@ -174,7 +174,7 @@ fun SignPdfScreen(
             val name = queryDocName(context, uri) ?: "Document.pdf"
             selectedPdfName = name
             val base = name.substringBeforeLast(".")
-            signedOutputName = "${base}_signed.pdf"
+            signedOutputName = "${base}_signature-stamped.pdf"
         }
     }
 
@@ -531,7 +531,7 @@ fun SignPdfScreen(
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(selectedPdfName ?: "Document.pdf", fontWeight = FontWeight.SemiBold)
-                                        Text("Selected for digital stamp", style = MaterialTheme.typography.labelSmall)
+                                        Text("Selected for signature stamp (visual only)", style = MaterialTheme.typography.labelSmall)
                                     }
                                 }
                             }
@@ -581,7 +581,14 @@ fun SignPdfScreen(
                         }
                     }
 
-                    // Execute Sign Button
+                    Text(
+                        "This places a picture of your signature on the page. It is not a " +
+                            "cryptographic or certificate-based digital signature: it does not " +
+                            "prove who signed, and later changes to the PDF are not detected.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    // Execute stamp button
                     Button(
                         onClick = {
                             if (strokes.isEmpty() && selectedSignatureFile == null) {
@@ -617,9 +624,9 @@ fun SignPdfScreen(
                                     onRegisterGeneratedFile(Uri.fromFile(result), result.name)
                                     resultDialogFile = result
                                     resultDialogMime = "application/pdf"
-                                    resultDialogTitle = "PDF Signed Successfully!"
+                                    resultDialogTitle = "Signature Stamp Applied"
                                 } catch (e: Exception) {
-                                    Toast.makeText(context, "Signing failed: ${e.message}", Toast.LENGTH_LONG).show()
+                                    Toast.makeText(context, "Applying signature stamp failed: ${e.message}", Toast.LENGTH_LONG).show()
                                 } finally {
                                     isSigning = false
                                 }
@@ -639,7 +646,7 @@ fun SignPdfScreen(
                         } else {
                             Icon(Icons.Default.Draw, contentDescription = null)
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Apply Signature & Export PDF")
+                            Text("Apply Signature Stamp & Export PDF")
                         }
                     }
                 }
@@ -665,7 +672,7 @@ fun SignPdfScreen(
                 redoStack.clear()
                 selectedPdfUri = null
             },
-            anotherActionLabel = "Sign Another"
+            anotherActionLabel = "Stamp Another"
         )
     }
 }

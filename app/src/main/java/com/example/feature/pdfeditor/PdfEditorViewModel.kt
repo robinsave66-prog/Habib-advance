@@ -63,6 +63,7 @@ sealed interface EditorUiStatus {
     data class Loaded(val documentInfo: PdfDocumentInfo) : EditorUiStatus
     data class Exporting(val progress: String) : EditorUiStatus
     data class ExportSuccess(val exportedFile: File) : EditorUiStatus
+    data class Warning(val message: String) : EditorUiStatus
     data class Error(val message: String) : EditorUiStatus
 }
 
@@ -107,6 +108,51 @@ class PdfEditorViewModel(
 
     private val _highlights = MutableStateFlow<Map<Int, List<PdfTextHighlight>>>(emptyMap())
     val highlights: StateFlow<Map<Int, List<PdfTextHighlight>>> = _highlights.asStateFlow()
+    // Highlights as loaded from the current source file. Export merges editor
+    // highlights into the PDF and deletes only baseline highlights the user
+    // removed/recolored, so highlights unknown to the editor are preserved.
+    private var baselineHighlights: Map<Int, List<PdfTextHighlight>> = emptyMap()
+    // True when existing highlights could not be read: editor state is then
+    // incomplete, so export must fail rather than risk destroying them.
+    private var highlightsLoadFailed = false
+
+    private fun removedHighlights(): Map<Int, List<PdfTextHighlight>> {
+        val currentIds = _highlights.value.values.flatten().map { it.id }.toSet()
+        return baselineHighlights.values.flatten()
+            .filter { it.id !in currentIds }
+            .groupBy { it.pageIndex }
+    }
+
+    private fun requireHighlightsLoaded() {
+        check(!highlightsLoadFailed) {
+            "Existing highlights in this PDF could not be read, so export was cancelled " +
+                "to avoid destroying them. Reopen the document and try again."
+        }
+    }
+
+    /** Loads highlights from [uri] into editor state and the export baseline. */
+    private suspend fun loadHighlights(uri: Uri): Boolean {
+        val loaded = runCatching { highlightAnnotationEngine.readHighlights(uri) }.getOrNull()
+        return if (loaded != null) {
+            _highlights.value = loaded
+            baselineHighlights = loaded
+            highlightsLoadFailed = false
+            true
+        } else {
+            _highlights.value = emptyMap()
+            baselineHighlights = emptyMap()
+            highlightsLoadFailed = true
+            false
+        }
+    }
+
+    private fun hiddenTextWarningMessage(pages: List<Int>): String? =
+        if (pages.isEmpty()) null else
+            "Warning: page(s) ${pages.joinToString(", ")} were not redacted and may " +
+                "contain hidden extractable text (for example invisible or white text) " +
+                "that is still present in the saved PDF. Redact those pages too if that " +
+                "text is sensitive."
+
     // A long-press establishes the start of a word range; the next tap completes it.
     private var wordRangeSelectionAnchor: DetectedPdfWord? = null
 
@@ -151,6 +197,8 @@ class PdfEditorViewModel(
         _selectedElementId.value = null
         _elements.value = emptyMap()
         _highlights.value = emptyMap()
+        baselineHighlights = emptyMap()
+        highlightsLoadFailed = false
         undoStack.clear()
         redoStack.clear()
         clipboardElement = null
@@ -188,9 +236,16 @@ class PdfEditorViewModel(
                     // document was still opening must not seed the word
                     // cache for the newly loaded document.
                     _detectedWords.value = emptyMap()
-                    _highlights.value = runCatching { highlightAnnotationEngine.readHighlights(uri) }.getOrDefault(emptyMap())
+                    val highlightsLoaded = loadHighlights(uri)
                     undoStack.clear()
                     redoStack.clear()
+                    if (!highlightsLoaded) {
+                        _status.value = EditorUiStatus.Warning(
+                            "Existing highlights in this PDF could not be read. " +
+                                "Export is disabled for this document so they are not destroyed; " +
+                                "reopen the document to try again."
+                        )
+                    }
                 }
                 is PdfLoadResult.PasswordRequired -> {
                     _status.value = EditorUiStatus.Error(result.message)
@@ -210,7 +265,7 @@ class PdfEditorViewModel(
         val bmp = renderer.renderPage(pageIndex, targetWidth, targetHeight)
         if (bmp != null && !_detectedWords.value.containsKey(pageIndex)) {
             val (wPt, hPt) = _pageDimensions.value
-            val words = PdfTextExtractionEngine.extractWordsFromPage(
+            val extraction = PdfTextExtractionEngine.extractWordsFromPageDetailed(
                 context = context,
                 pageBitmap = bmp,
                 pageIndex = pageIndex,
@@ -221,7 +276,14 @@ class PdfEditorViewModel(
             // Discard words extracted for a document that has since been
             // replaced; caching them would leak them into the new document.
             if (generation == documentGeneration) {
-                _detectedWords.update { it + (pageIndex to words) }
+                _detectedWords.update { it + (pageIndex to extraction.words) }
+                // A parse/OCR failure must not look like a blank page.
+                val failure = extraction.nativeParseError ?: extraction.ocrError
+                if (extraction.words.isEmpty() && failure != null) {
+                    _status.value = EditorUiStatus.Error(
+                        "Text on this page could not be read: $failure"
+                    )
+                }
             }
         }
         return bmp
@@ -407,13 +469,19 @@ class PdfEditorViewModel(
         )
         viewModelScope.launch {
             var stagedOverlayPdf: File? = null
+            var hiddenTextWarning: String? = null
             try {
-                val deletionSource = if (_elements.value.isNotEmpty() || _highlights.value.isNotEmpty()) {
+                requireHighlightsLoaded()
+                val removed = removedHighlights()
+                val deletionSource = if (_elements.value.isNotEmpty() ||
+                    _highlights.value.isNotEmpty() || removed.isNotEmpty()
+                ) {
                     stagedOverlayPdf = overlayExportEngine.export(
                         sourceUri = source,
                         elementsByPage = _elements.value,
                         outputFileName = "Pre_Delete_${System.currentTimeMillis()}.pdf",
-                        highlightsByPage = _highlights.value
+                        highlightsByPage = _highlights.value,
+                        removedHighlightsByPage = removed
                     )
                     Uri.fromFile(stagedOverlayPdf)
                 } else source
@@ -421,12 +489,20 @@ class PdfEditorViewModel(
                 val deletedFile = if (hasOcr) {
                     // OCR text is part of the page image. Reconstruct the local background
                     // instead of painting the default opaque black redaction rectangle.
-                    secureRedactionEngine.redact(
+                    // One box per selected line segment: a single union rectangle
+                    // would erase unselected text between the first/last lines.
+                    val redactionBoxes = PdfTextExtractionEngine.selectionRedactionBoxes(words)
+                    require(redactionBoxes.isNotEmpty()) {
+                        "The selected text has invalid page coordinates."
+                    }
+                    val result = secureRedactionEngine.redactWithReport(
                         sourceUri = deletionSource,
-                        redactionsByPage = mapOf(page to listOf(bounds)),
+                        redactionsByPage = mapOf(page to redactionBoxes),
                         outputFileName = "Delete_Scanned_Text_${System.currentTimeMillis()}.pdf",
                         fillColor = null
                     )
+                    hiddenTextWarning = hiddenTextWarningMessage(result.hiddenTextWarningPages)
+                    result.file
                 } else {
                     // Native text is removed from the PDF content stream. This preserves
                     // the original page artwork/background and avoids any cover rectangle.
@@ -449,7 +525,7 @@ class PdfEditorViewModel(
                     is PdfLoadResult.Success -> {
                         sourceDocUri = deletedUri
                         _elements.value = emptyMap()
-                        _highlights.value = runCatching { highlightAnnotationEngine.readHighlights(deletedUri) }.getOrDefault(emptyMap())
+                        val highlightsLoaded = loadHighlights(deletedUri)
                         _detectedWords.value = emptyMap()
                         _selectedWords.value = emptyList()
                         _selectedElementId.value = null
@@ -458,6 +534,16 @@ class PdfEditorViewModel(
                         _currentPage.value = page.coerceIn(0, loaded.documentInfo.pageCount - 1)
                         _pageDimensions.value = renderer.getPageDimensions(_currentPage.value) ?: Pair(595, 842)
                         _status.value = EditorUiStatus.Loaded(loaded.documentInfo)
+                        val warning = listOfNotNull(
+                            hiddenTextWarning,
+                            if (!highlightsLoaded) {
+                                "Existing highlights in the edited PDF could not be read; " +
+                                    "export is disabled so they are not destroyed."
+                            } else null
+                        ).joinToString("\n\n")
+                        if (warning.isNotEmpty()) {
+                            _status.value = EditorUiStatus.Warning(warning)
+                        }
                     }
                     is PdfLoadResult.PasswordRequired -> _status.value = EditorUiStatus.Error(loaded.message)
                     is PdfLoadResult.Corrupted -> _status.value = EditorUiStatus.Error(loaded.message)
@@ -543,6 +629,7 @@ class PdfEditorViewModel(
         )
         viewModelScope.launch {
             var flattenedSource: File? = null
+            var hiddenTextWarning: String? = null
             try {
                 val editedFile = if (isOcrSelection) {
                     val selectedBounds = RectF(
@@ -554,12 +641,21 @@ class PdfEditorViewModel(
                     require(selectedBounds.width() > 0f && selectedBounds.height() > 0f) {
                         "The OCR selection has invalid page coordinates."
                     }
-                    val flattened = secureRedactionEngine.redact(
+                    // Redact per selected line segment, not the union box, so
+                    // unselected text between lines is preserved. The union
+                    // bounds are still used below to place the replacement.
+                    val redactionBoxes = PdfTextExtractionEngine.selectionRedactionBoxes(words)
+                    require(redactionBoxes.isNotEmpty()) {
+                        "The OCR selection has invalid page coordinates."
+                    }
+                    val redaction = secureRedactionEngine.redactWithReport(
                         sourceUri = source,
-                        redactionsByPage = mapOf(page to listOf(selectedBounds)),
+                        redactionsByPage = mapOf(page to redactionBoxes),
                         outputFileName = "Scanned_Text_Base_${System.currentTimeMillis()}.pdf",
                         fillColor = null
                     )
+                    hiddenTextWarning = hiddenTextWarningMessage(redaction.hiddenTextWarningPages)
+                    val flattened = redaction.file
                     flattenedSource = flattened
                     val replacementWidth = maxOf(
                         selectedBounds.width(),
@@ -607,6 +703,10 @@ class PdfEditorViewModel(
                 when (val loaded = renderer.openDocument(editedUri)) {
                     is PdfLoadResult.Success -> {
                         sourceDocUri = editedUri
+                        // The source file changed; editor highlights are now the
+                        // baseline so a later export does not delete highlights
+                        // from the new source based on the old file's baseline.
+                        baselineHighlights = _highlights.value
                         _detectedWords.value = emptyMap()
                         _selectedWords.value = emptyList()
                         _selectedElementId.value = null
@@ -614,6 +714,7 @@ class PdfEditorViewModel(
                         _pageDimensions.value =
                             renderer.getPageDimensions(_currentPage.value) ?: Pair(595, 842)
                         _status.value = EditorUiStatus.Loaded(loaded.documentInfo)
+                        hiddenTextWarning?.let { _status.value = EditorUiStatus.Warning(it) }
                         onComplete(true, null)
                     }
                     is PdfLoadResult.PasswordRequired -> {
@@ -930,6 +1031,11 @@ class PdfEditorViewModel(
                         // Keep editor overlays and remap their page indexes when page structure changes.
                         _elements.value = remapElements(_elements.value)
                             .filterKeys { it in 0 until loaded.documentInfo.pageCount }
+                        // Source file changed (page structure remapped). Treat current
+                        // editor highlights as the baseline; export merges them and
+                        // preserves highlights already in the new source instead of
+                        // deleting based on the old file's page indexes.
+                        baselineHighlights = _highlights.value
                         _detectedWords.value = emptyMap()
                         _selectedWords.value = emptyList()
                         _selectedElementId.value = null
@@ -1114,11 +1220,13 @@ class PdfEditorViewModel(
 
         viewModelScope.launch {
             try {
+                requireHighlightsLoaded()
                 val exportedFile = overlayExportEngine.export(
                     sourceUri = uri,
                     elementsByPage = _elements.value,
                     outputFileName = outputName,
-                    highlightsByPage = _highlights.value
+                    highlightsByPage = _highlights.value,
+                    removedHighlightsByPage = removedHighlights()
                 )
                 _status.value = EditorUiStatus.ExportSuccess(exportedFile)
                 onSuccess(exportedFile)
@@ -1130,7 +1238,8 @@ class PdfEditorViewModel(
 
     fun resetExportStatus() {
         val current = _status.value
-        if (current is EditorUiStatus.ExportSuccess || current is EditorUiStatus.Error) {
+        if (current is EditorUiStatus.ExportSuccess || current is EditorUiStatus.Error ||
+            current is EditorUiStatus.Warning) {
             val total = renderer.getPageCount()
             _status.value = EditorUiStatus.Loaded(
                 PdfDocumentInfo(

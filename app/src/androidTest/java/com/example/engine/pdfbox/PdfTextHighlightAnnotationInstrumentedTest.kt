@@ -95,11 +95,13 @@ class PdfTextHighlightAnnotationInstrumentedTest {
             assertEquals(expectedColor, restored.color)
             assertEquals(20f, restored.bounds.first().left, 0.1f)
 
-            // Re-applying editor-owned highlights replaces the previous set instead of duplicating it.
+            // Recoloring merges: the explicitly removed old highlight is deleted and
+            // the new one added, instead of duplicating or wiping unknown highlights.
             PDDocument.load(output).use { document ->
                 engine.appendHighlights(
                     document,
-                    mapOf(0 to listOf(mark.copy(color = 0xFF8BC34AL)))
+                    mapOf(0 to listOf(mark.copy(color = 0xFF8BC34AL))),
+                    removedHighlightsByPage = mapOf(0 to listOf(mark))
                 )
                 document.save(output)
             }
@@ -164,8 +166,18 @@ class PdfTextHighlightAnnotationInstrumentedTest {
             }
 
             PDDocument.load(source).use { document ->
-                // Empty replacement set removes the old highlight.
-                engine.appendHighlights(document, emptyMap())
+                // Explicitly removing the old highlight deletes it; an empty editor
+                // set alone must preserve highlights unknown to the editor.
+                val removed = PdfTextHighlight(
+                    pageIndex = 0,
+                    color = 0xFFFFFF00L,
+                    bounds = listOf(PdfHighlightRect(20f, 25f, 120f, 50f))
+                )
+                engine.appendHighlights(
+                    document,
+                    emptyMap(),
+                    removedHighlightsByPage = mapOf(0 to listOf(removed))
+                )
                 engine.saveWithFreshDocumentCopy(document, output)
             }
 

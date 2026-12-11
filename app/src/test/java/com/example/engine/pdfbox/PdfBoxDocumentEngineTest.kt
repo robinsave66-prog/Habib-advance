@@ -394,6 +394,9 @@ class PdfBoxDocumentEngineTest {
             document.save(secretSource)
         }
 
+        // deletePages refuses to overwrite an existing output; clear any
+        // leftover from a previous run in a reused Robolectric sandbox.
+        File(context.filesDir, "documents/delete-secret-output.pdf").delete()
         val output = engine.deletePages(
             Uri.fromFile(secretSource), setOf(1), "delete-secret-output.pdf"
         )
