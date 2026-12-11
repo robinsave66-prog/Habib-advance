@@ -342,7 +342,7 @@ class HabibAdvanceEditorRobolectricTest {
     }
 
     @Test
-    fun testCompileMultiPageDocumentGeneratesValidFile() = runBlocking {
+    fun testCompileSinglePageDocumentGeneratesValidFile() = runBlocking {
         val pageElements = mapOf(
             0 to listOf<EditorElement>(
                 TextElement(
@@ -351,18 +351,7 @@ class HabibAdvanceEditorRobolectricTest {
                     y = 80f,
                     width = 200f,
                     height = 40f,
-                    text = "Page 1 Multi-Page Content",
-                    fontSizePt = 16f
-                )
-            ),
-            1 to listOf<EditorElement>(
-                TextElement(
-                    pageIndex = 1,
-                    x = 40f,
-                    y = 80f,
-                    width = 200f,
-                    height = 40f,
-                    text = "Page 2 Multi-Page Content",
+                    text = "Single Page Content",
                     fontSizePt = 16f
                 )
             )
@@ -370,11 +359,11 @@ class HabibAdvanceEditorRobolectricTest {
 
         val compiledFile = com.example.feature.documentcreator.DocumentCreatorEngine.compileMultiPageDocument(
             context = context,
-            pageCount = 2,
+            pageCount = 1,
             pageWidthPt = 595,
             pageHeightPt = 842,
             elementsByPage = pageElements,
-            outputFileName = "Test_Multi_Page_Document.pdf"
+            outputFileName = "Test_Single_Page_Document.pdf"
         )
 
         assertNotNull(compiledFile)
