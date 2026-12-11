@@ -7,9 +7,11 @@ import com.tom_roush.pdfbox.cos.COSArray
 import com.tom_roush.pdfbox.cos.COSDictionary
 import com.tom_roush.pdfbox.cos.COSName
 import com.tom_roush.pdfbox.multipdf.PDFMergerUtility
+import com.tom_roush.pdfbox.multipdf.PDFCloneUtility
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDPage
+import com.tom_roush.pdfbox.pdmodel.PDResources
 import com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission
 import com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
@@ -384,9 +386,13 @@ internal object PdfFreshDocumentCopy {
         val imported = destination.importPage(sourcePage)
         val pageDictionary = imported.cosObject
         pageKeysToStrip.forEach { key -> pageDictionary.removeItem(COSName.getPDFName(key)) }
-        // importPage does not carry resources inherited from the source page tree.
-        if (!pageDictionary.containsKey(COSName.getPDFName("Resources"))) {
-            sourcePage.resources?.let { imported.resources = it }
+        // Clone resources into the destination document. A shallow reference to
+        // source-page fonts/XObjects can be omitted or become invalid when the source
+        // closes, leaving the imported page visually or textually blank.
+        sourcePage.resources?.let { sourceResources ->
+            val clonedResources = PDFCloneUtility(destination)
+                .cloneForNewDocument(sourceResources.cosObject) as COSDictionary
+            imported.resources = PDResources(clonedResources)
         }
         val annotations = sourcePage.cosObject.getCOSArray(COSName.ANNOTS)
         if (!preserveAnnotations || annotations == null) {
