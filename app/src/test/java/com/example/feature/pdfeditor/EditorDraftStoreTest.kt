@@ -1,6 +1,7 @@
 package com.example.feature.pdfeditor
 
 import com.example.engine.editor.TextElement
+import com.example.engine.editor.SignatureElement
 import com.example.engine.editor.PdfHighlightRect
 import com.example.engine.editor.PdfTextHighlight
 import org.junit.Assert.assertEquals
@@ -36,6 +37,45 @@ class EditorDraftStoreTest {
         assertEquals(elements, restored)
     }
 
+
+    @Test
+    fun signatureDraftRoundTripPreservesNormalizedCoordinatesAndStrokeBreaks() {
+        val signature = SignatureElement(
+            id = "signature-multistroke",
+            pageIndex = 2,
+            x = 12f,
+            y = 24f,
+            width = 90f,
+            height = 35f,
+            pathPoints = listOf(0f to 0f, 0.4f to 0.3f, 0.6f to 0.2f, 1f to 1f),
+            pathPointsNormalized = true,
+            strokeStartIndices = listOf(0, 2),
+            inkColor = 0xFF123456,
+            inkWidthPt = 3.25f
+        )
+
+        val encoded = EditorElementCodec.serializeElement(2, signature)
+        val restored = EditorElementCodec.deserializeElement(encoded)
+
+        assertEquals(signature, restored)
+    }
+
+    @Test
+    fun legacySignatureRecordStillLoadsWithLegacyDefaults() {
+        val encodedId = Base64.getUrlEncoder().withoutPadding()
+            .encodeToString("legacy-signature".toByteArray(Charsets.UTF_8))
+        val legacyRecord = listOf(
+            "E", "SIGNATURE", encodedId, "0", "1.0", "2.0", "30.0", "12.0",
+            "0.0", "0", "0", "1.0", "4278190080", "2.5", "2",
+            "0.1", "0.2", "0.8", "0.9"
+        ).joinToString("\\t")
+
+        val restored = EditorElementCodec.deserializeElement(legacyRecord) as? SignatureElement
+
+        assertEquals(false, restored?.pathPointsNormalized)
+        assertEquals(emptyList<Int>(), restored?.strokeStartIndices)
+        assertEquals(listOf(0.1f to 0.2f, 0.8f to 0.9f), restored?.pathPoints)
+    }
 
     @Test
     fun highlightChangesRoundTripWithOverlayDraft() {
