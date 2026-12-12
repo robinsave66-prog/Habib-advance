@@ -63,6 +63,12 @@ object EditorElementCodec {
                     f += px.toString()
                     f += py.toString()
                 }
+                // Persist stroke boundaries and normalized coordinates so a
+                // restored signature keeps pen lifts and resize behavior.
+                f += bool(element.pathPointsNormalized)
+                val strokeStarts = element.strokeStartIndices.filter { it in points.indices }.distinct().sorted()
+                f += strokeStarts.size.toString()
+                strokeStarts.forEach { f += it.toString() }
             }
         }
         return f.joinToString("\t")
@@ -124,17 +130,34 @@ object EditorElementCodec {
             }
             "SIGNATURE" -> {
                 require(f.size >= 15)
-                val pointCount = f[14].toInt().coerceIn(0, MAX_SIGNATURE_POINTS)
-                require(f.size == 15 + pointCount * 2)
+                val pointCount = f[14].toInt().also {
+                    require(it in 0..MAX_SIGNATURE_POINTS)
+                }
+                val pointsEnd = 15 + pointCount * 2
+                require(f.size == pointsEnd || f.size >= pointsEnd + 2)
                 val points = ArrayList<Pair<Float, Float>>(pointCount)
                 for (i in 0 until pointCount) {
                     points += f[15 + i * 2].toFloat() to f[16 + i * 2].toFloat()
+                }
+                // Old records end immediately after the points and retain the
+                // original defaults. New records append normalized + breaks.
+                val normalized = if (f.size == pointsEnd) false else f[pointsEnd] == "1"
+                val strokeStarts = if (f.size == pointsEnd) emptyList() else {
+                    val count = f[pointsEnd + 1].toInt()
+                    require(count in 0..pointCount)
+                    require(f.size == pointsEnd + 2 + count)
+                    (0 until count).map { f[pointsEnd + 2 + it].toInt() }.also { starts ->
+                        require(starts.all { it in points.indices })
+                        require(starts == starts.distinct().sorted())
+                    }
                 }
                 SignatureElement(
                     id = id, pageIndex = pageIndex, x = x, y = y,
                     width = width, height = height, rotationDegrees = rotation,
                     zIndex = zIndex, isLocked = locked, opacity = opacity,
                     pathPoints = points,
+                    pathPointsNormalized = normalized,
+                    strokeStartIndices = strokeStarts,
                     inkColor = f[12].toLong(),
                     inkWidthPt = f[13].toFloat()
                 )
