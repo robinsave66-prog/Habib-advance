@@ -228,6 +228,29 @@ class PdfEditorViewModel(
         return baselineIds != currentIds
     }
 
+    /**
+     * Flush the latest editor overlay state to durable storage before leaving.
+     * Returns false when the source document cannot be identified or the
+     * recovery record for a source-replaced PDF is missing.
+     */
+    suspend fun saveDraftNow(): Boolean {
+        val uri = openedDocumentUri ?: return false
+        if (sourceReplacedByEdit &&
+            EditorSourceRecoveryStore.load(context.filesDir, uri.toString()) == null
+        ) {
+            return false
+        }
+        val snapshot = _elements.value
+        return withContext(Dispatchers.IO) {
+            if (snapshot.values.all { it.isEmpty() }) {
+                EditorDraftStore.clear(draftFile)
+                true
+            } else {
+                EditorDraftStore.save(draftFile, uri.toString(), snapshot)
+            }
+        }
+    }
+
     /** Discard unsaved work and its autosaved draft (exit-confirm path). */
     fun discardUnsavedChanges() {
         draftSuppressed = true
