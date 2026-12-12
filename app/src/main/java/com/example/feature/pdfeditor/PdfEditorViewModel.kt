@@ -173,10 +173,9 @@ class PdfEditorViewModel(
 
     private var sourceDocUri: Uri? = null
 
-    // URI of the document as opened by the user (nav target). Overlay
-    // drafts are keyed to it; sourceDocUri changes when an edit replaces
-    // the underlying file, which invalidates the draft (page structure
-    // may no longer match the original).
+    // URI of the document as opened by the user (nav target). Draft metadata
+    // remains keyed to it; sourceDocUri may point to a persistent working PDF
+    // restored through EditorSourceRecoveryStore after process death.
     private var openedDocumentUri: Uri? = null
     private var sourceReplacedByEdit = false
     private var draftSuppressed = false
