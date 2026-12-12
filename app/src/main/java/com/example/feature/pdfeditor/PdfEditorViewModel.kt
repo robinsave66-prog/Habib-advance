@@ -243,7 +243,7 @@ class PdfEditorViewModel(
         val snapshot = _elements.value
         return withContext(Dispatchers.IO) {
             if (snapshot.values.all { it.isEmpty() }) {
-                EditorDraftStore.clear(draftFile)
+                EditorDraftStore.clear(EditorDraftStore.draftFile(context.filesDir, uri.toString()))
                 true
             } else {
                 EditorDraftStore.save(EditorDraftStore.draftFile(context.filesDir, uri.toString()), uri.toString(), snapshot)
@@ -356,7 +356,7 @@ class PdfEditorViewModel(
                     // Restore autosaved overlay elements for this document
                     // (process-death / reopen recovery), if any.
                     val restoredElements = withContext(Dispatchers.IO) {
-                        EditorDraftStore.load(draftFile, uri.toString())
+                        EditorDraftStore.load(EditorDraftStore.draftFile(context.filesDir, uri.toString()), uri.toString())
                     }
                     if (generation != documentGeneration) return@launch
                     _elements.value = restoredElements ?: emptyMap()
