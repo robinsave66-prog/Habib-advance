@@ -378,7 +378,10 @@ class PdfEditorViewModel(
                     _detectedWords.value = emptyMap()
                     val highlightsLoaded = loadHighlights(activeUri)
                     if (restoredDraft?.hasHighlightState == true) {
-                        _highlights.value = restoredDraft.highlightsByPage
+                        _highlights.value = EditorDraftStore.reconcileHighlightsWithBaseline(
+                            restoredDraft.highlightsByPage,
+                            baselineHighlights
+                        )
                     }
                     documentLoading = false
                     undoStack.clear()
