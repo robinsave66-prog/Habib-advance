@@ -74,13 +74,13 @@ object EditorDraftStore {
         highlightsByPage: Map<Int, List<PdfTextHighlight>> = emptyMap()
     ): String {
         val out = StringBuilder()
-        out.append(HEADER).append('\\t').append(VERSION).append('\\n')
-        out.append(enc(documentUri)).append('\\n')
+        out.append(HEADER).append('\t').append(VERSION).append('\n')
+        out.append(enc(documentUri)).append('\n')
         var elementCount = 0
         for ((page, elements) in elementsByPage.toSortedMap()) {
             for (element in elements) {
                 require(++elementCount <= MAX_ELEMENTS) { "Too many editor elements in draft." }
-                out.append(EditorElementCodec.serializeElement(page, element)).append('\\n')
+                out.append(EditorElementCodec.serializeElement(page, element)).append('\n')
             }
         }
         var highlightCount = 0
@@ -89,19 +89,19 @@ object EditorDraftStore {
                 require(++highlightCount <= MAX_HIGHLIGHTS) { "Too many highlights in draft." }
                 require(highlight.pageIndex == page)
                 require(highlight.bounds.size <= MAX_RECTS_PER_HIGHLIGHT)
-                out.append("H").append('\\t')
-                    .append(page).append('\\t')
-                    .append(enc(highlight.id)).append('\\t')
-                    .append(highlight.color).append('\\t')
-                    .append(highlight.opacity).append('\\t')
+                out.append("H").append('\t')
+                    .append(page).append('\t')
+                    .append(enc(highlight.id)).append('\t')
+                    .append(highlight.color).append('\t')
+                    .append(highlight.opacity).append('\t')
                     .append(highlight.bounds.size)
                 for (rect in highlight.bounds) {
-                    out.append('\\t').append(rect.left)
-                        .append('\\t').append(rect.top)
-                        .append('\\t').append(rect.right)
-                        .append('\\t').append(rect.bottom)
+                    out.append('\t').append(rect.left)
+                        .append('\t').append(rect.top)
+                        .append('\t').append(rect.right)
+                        .append('\t').append(rect.bottom)
                 }
-                out.append('\\n')
+                out.append('\n')
             }
         }
         return out.toString()
@@ -114,7 +114,7 @@ object EditorDraftStore {
         runCatching {
             val lines = text.lineSequence().filter { it.isNotEmpty() }.toList()
             require(lines.size >= 2)
-            val header = lines[0].split('\\t')
+            val header = lines[0].split('\t')
             require(header.size == 2 && header[0] == HEADER)
             val version = header[1].toInt()
             require(version == VERSION || version == LEGACY_VERSION)
@@ -125,10 +125,10 @@ object EditorDraftStore {
             var elementCount = 0
             var highlightCount = 0
             for (line in lines.drop(2)) {
-                if (line.startsWith("H\\t")) {
+                if (line.startsWith("H\t")) {
                     require(version >= VERSION)
                     require(++highlightCount <= MAX_HIGHLIGHTS)
-                    val fields = line.split('\\t')
+                    val fields = line.split('\t')
                     require(fields.size >= 6)
                     val page = fields[1].toInt()
                     require(page >= 0)
