@@ -3,28 +3,29 @@ package com.example.feature.pdfeditor
 import com.example.core.state.DraftFiles
 import com.example.engine.editor.EditorElement
 import com.example.engine.editor.EditorElementCodec
+import com.example.engine.editor.PdfHighlightRect
+import com.example.engine.editor.PdfTextHighlight
 import java.io.File
-import java.util.Base64
 import java.security.MessageDigest
+import java.util.Base64
 
-/**
- * Autosaved overlay-element draft for the PDF editor, keyed to the source
- * document URI. Restored when the same document is reopened (including
- * after process death); cleared on export or explicit discard.
- *
- * Only overlay elements are stored here. When an operation replaces the
- * source PDF, EditorSourceRecoveryStore first restores that matching working
- * PDF; this overlay draft is then applied to the recovered page structure.
- */
+/** Complete unsaved PDF-editor state, including overlays and text highlights. */
+data class EditorDraftSnapshot(
+    val elementsByPage: Map<Int, List<EditorElement>>,
+    val highlightsByPage: Map<Int, List<PdfTextHighlight>>
+)
+
 object EditorDraftStore {
 
     private const val DRAFT_FILE_PREFIX = "editor_draft_v1_"
     private const val LEGACY_DRAFT_FILE_NAME = "editor_draft_v1.txt"
     private const val HEADER = "HABIB_EDITOR_DRAFT"
-    private const val VERSION = 1
+    private const val VERSION = 2
+    private const val LEGACY_VERSION = 1
     private const val MAX_ELEMENTS = 10_000
+    private const val MAX_HIGHLIGHTS = 10_000
+    private const val MAX_RECTS_PER_HIGHLIGHT = 10_000
 
-    /** One durable draft per source URI, so opening another PDF cannot overwrite it. */
     fun draftFile(filesDir: File, documentUri: String): File =
         File(filesDir, DRAFT_FILE_PREFIX + documentKey(documentUri) + ".txt")
 
@@ -33,19 +34,31 @@ object EditorDraftStore {
             .digest(documentUri.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
 
-    fun save(file: File, documentUri: String, elementsByPage: Map<Int, List<EditorElement>>): Boolean =
-        DraftFiles.writeAtomically(file, serialize(documentUri, elementsByPage))
+    fun save(
+        file: File,
+        documentUri: String,
+        elementsByPage: Map<Int, List<EditorElement>>,
+        highlightsByPage: Map<Int, List<PdfTextHighlight>> = emptyMap()
+    ): Boolean = DraftFiles.writeAtomically(
+        file,
+        serialize(documentUri, elementsByPage, highlightsByPage)
+    )
 
-    /** Elements for [documentUri], or null if no matching draft exists. */
-    fun load(file: File, documentUri: String): Map<Int, List<EditorElement>>? {
+    /** Backward-compatible elements-only view for existing callers/tests. */
+    fun load(file: File, documentUri: String): Map<Int, List<EditorElement>>? =
+        loadSnapshot(file, documentUri)?.elementsByPage
+
+    /**
+     * Loads this document's complete draft. A legacy global draft is migrated
+     * only after its embedded URI matches and the per-document write succeeds.
+     */
+    fun loadSnapshot(file: File, documentUri: String): EditorDraftSnapshot? {
         val currentText = DraftFiles.read(file)
-        if (currentText != null) return deserialize(currentText, documentUri)
+        if (currentText != null) return deserializeSnapshot(currentText, documentUri)
 
-        // Migrate the previous single-draft format only when it belongs to
-        // this exact document. Keep the legacy file if validation or writing fails.
         val legacyFile = File(file.parentFile, LEGACY_DRAFT_FILE_NAME)
         val legacyText = DraftFiles.read(legacyFile) ?: return null
-        val legacyDraft = deserialize(legacyText, documentUri) ?: return null
+        val legacyDraft = deserializeSnapshot(legacyText, documentUri) ?: return null
         if (!DraftFiles.writeAtomically(file, legacyText)) return null
         DraftFiles.clear(legacyFile)
         return legacyDraft
@@ -53,35 +66,99 @@ object EditorDraftStore {
 
     fun clear(file: File) = DraftFiles.clear(file)
 
-    fun serialize(documentUri: String, elementsByPage: Map<Int, List<EditorElement>>): String {
+    fun serialize(
+        documentUri: String,
+        elementsByPage: Map<Int, List<EditorElement>>,
+        highlightsByPage: Map<Int, List<PdfTextHighlight>> = emptyMap()
+    ): String {
         val out = StringBuilder()
-        out.append(HEADER).append('\t').append(VERSION).append('\n')
-        out.append(enc(documentUri)).append('\n')
+        out.append(HEADER).append('\\t').append(VERSION).append('\\n')
+        out.append(enc(documentUri)).append('\\n')
+        var elementCount = 0
         for ((page, elements) in elementsByPage.toSortedMap()) {
             for (element in elements) {
-                out.append(EditorElementCodec.serializeElement(page, element)).append('\n')
+                require(++elementCount <= MAX_ELEMENTS) { "Too many editor elements in draft." }
+                out.append(EditorElementCodec.serializeElement(page, element)).append('\\n')
+            }
+        }
+        var highlightCount = 0
+        for ((page, highlights) in highlightsByPage.toSortedMap()) {
+            for (highlight in highlights) {
+                require(++highlightCount <= MAX_HIGHLIGHTS) { "Too many highlights in draft." }
+                require(highlight.pageIndex == page)
+                require(highlight.bounds.size <= MAX_RECTS_PER_HIGHLIGHT)
+                out.append("H").append('\\t')
+                    .append(page).append('\\t')
+                    .append(enc(highlight.id)).append('\\t')
+                    .append(highlight.color).append('\\t')
+                    .append(highlight.opacity).append('\\t')
+                    .append(highlight.bounds.size)
+                for (rect in highlight.bounds) {
+                    out.append('\\t').append(rect.left)
+                        .append('\\t').append(rect.top)
+                        .append('\\t').append(rect.right)
+                        .append('\\t').append(rect.bottom)
+                }
+                out.append('\\n')
             }
         }
         return out.toString()
     }
 
     fun deserialize(text: String, documentUri: String): Map<Int, List<EditorElement>>? =
+        deserializeSnapshot(text, documentUri)?.elementsByPage
+
+    fun deserializeSnapshot(text: String, documentUri: String): EditorDraftSnapshot? =
         runCatching {
             val lines = text.lineSequence().filter { it.isNotEmpty() }.toList()
             require(lines.size >= 2)
-            val header = lines[0].split('\t')
-            require(header.size == 2 && header[0] == HEADER && header[1].toInt() == VERSION)
+            val header = lines[0].split('\\t')
+            require(header.size == 2 && header[0] == HEADER)
+            val version = header[1].toInt()
+            require(version == VERSION || version == LEGACY_VERSION)
             require(dec(lines[1]) == documentUri)
-            val result = sortedMapOf<Int, MutableList<EditorElement>>()
-            var count = 0
+
+            val elements = sortedMapOf<Int, MutableList<EditorElement>>()
+            val highlights = sortedMapOf<Int, MutableList<PdfTextHighlight>>()
+            var elementCount = 0
+            var highlightCount = 0
             for (line in lines.drop(2)) {
-                if (++count > MAX_ELEMENTS) break
-                val element = EditorElementCodec.deserializeElement(line) ?: continue
-                if (element.pageIndex >= 0) {
-                    result.getOrPut(element.pageIndex) { mutableListOf() }.add(element)
+                if (line.startsWith("H\\t")) {
+                    require(version >= VERSION)
+                    require(++highlightCount <= MAX_HIGHLIGHTS)
+                    val fields = line.split('\\t')
+                    require(fields.size >= 6)
+                    val page = fields[1].toInt()
+                    require(page >= 0)
+                    val rectCount = fields[5].toInt()
+                    require(rectCount in 1..MAX_RECTS_PER_HIGHLIGHT)
+                    require(fields.size == 6 + rectCount * 4)
+                    val rects = (0 until rectCount).map { index ->
+                        val offset = 6 + index * 4
+                        PdfHighlightRect(
+                            left = fields[offset].toFloat(),
+                            top = fields[offset + 1].toFloat(),
+                            right = fields[offset + 2].toFloat(),
+                            bottom = fields[offset + 3].toFloat()
+                        )
+                    }
+                    val highlight = PdfTextHighlight(
+                        id = dec(fields[2]),
+                        pageIndex = page,
+                        bounds = rects,
+                        color = fields[3].toLong(),
+                        opacity = fields[4].toFloat()
+                    )
+                    highlights.getOrPut(page) { mutableListOf() }.add(highlight)
+                } else {
+                    require(++elementCount <= MAX_ELEMENTS)
+                    val element = EditorElementCodec.deserializeElement(line) ?: continue
+                    if (element.pageIndex >= 0) {
+                        elements.getOrPut(element.pageIndex) { mutableListOf() }.add(element)
+                    }
                 }
             }
-            result
+            EditorDraftSnapshot(elements, highlights)
         }.getOrNull()
 
     private fun enc(value: String): String =
