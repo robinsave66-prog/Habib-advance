@@ -4,6 +4,8 @@ import com.example.engine.editor.TextElement
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
 
 class EditorDraftStoreTest {
 
@@ -42,4 +44,50 @@ class EditorDraftStoreTest {
         assertNull(EditorDraftStore.deserialize("garbage", "content://a/1"))
         assertNull(EditorDraftStore.deserialize("", "content://a/1"))
     }
+
+    @Test
+    fun sourceRecoveryRestoresWorkingPdfForMatchingOriginalDocument() {
+        val filesDir = Files.createTempDirectory("editor-recovery").toFile()
+        try {
+            val documentsDir = File(filesDir, "documents").apply { mkdirs() }
+            val workingPdf = File(documentsDir, "edited.pdf").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val originalUri = "content://provider/document/original"
+
+            assertEquals(true, EditorSourceRecoveryStore.save(filesDir, originalUri, workingPdf))
+            assertEquals(workingPdf.canonicalFile,
+                EditorSourceRecoveryStore.load(filesDir, originalUri))
+        } finally {
+            filesDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun openingDifferentDocumentDoesNotEraseRecoveryRecord() {
+        val filesDir = Files.createTempDirectory("editor-recovery-other").toFile()
+        try {
+            val documentsDir = File(filesDir, "documents").apply { mkdirs() }
+            val workingPdf = File(documentsDir, "edited.pdf").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val originalUri = "content://provider/document/original"
+
+            assertEquals(true, EditorSourceRecoveryStore.save(filesDir, originalUri, workingPdf))
+            assertNull(EditorSourceRecoveryStore.load(filesDir, "content://provider/document/other"))
+            assertEquals(workingPdf.canonicalFile,
+                EditorSourceRecoveryStore.load(filesDir, originalUri))
+        } finally {
+            filesDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun sourceRecoveryRejectsFilesOutsideDocumentsDirectory() {
+        val filesDir = Files.createTempDirectory("editor-recovery-path").toFile()
+        try {
+            val outsidePdf = File(filesDir, "outside.pdf").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            assertEquals(false,
+                EditorSourceRecoveryStore.save(filesDir, "content://provider/document/original", outsidePdf))
+        } finally {
+            filesDir.deleteRecursively()
+        }
+    }
+
 }
