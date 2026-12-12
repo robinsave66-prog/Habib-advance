@@ -95,6 +95,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -146,6 +147,7 @@ fun PdfEditorScreen(
     onOpenExportedPdf: (Uri, String) -> Unit
 ) {
     val context = LocalContext.current
+    val editorScope = rememberCoroutineScope()
     val status by viewModel.status.collectAsStateWithLifecycle()
     val currentPage by viewModel.currentPage.collectAsStateWithLifecycle()
     val pageDimensions by viewModel.pageDimensions.collectAsStateWithLifecycle()
@@ -1844,51 +1846,47 @@ fun PdfEditorScreen(
         )
     }
 
-    // Discard confirmation for unsaved edits. Overlay elements are also
-    // autosaved as a draft, so "Keep draft" exits without losing them.
+    // Confirm leaving without exporting. Yes durably flushes the current
+    // overlay draft before leaving; No closes the dialog and keeps editing.
     if (showDiscardConfirmDialog) {
         AlertDialog(
             onDismissRequest = { showDiscardConfirmDialog = false },
-            title = { Text("Unsaved changes", fontWeight = FontWeight.Bold) },
+            title = { Text("Save changes as draft?", fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    "You have edits that have not been exported. Added objects " +
-                        "are autosaved as a draft for this document; page and " +
-                        "text edits are only kept by exporting."
+                    "Your current editing work will be saved as a draft. " +
+                        "You can reopen this PDF and continue later. " +
+                        "Choose No to stay here and continue editing."
                 )
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        showDiscardConfirmDialog = false
-                        showSaveDialog = true
+                        editorScope.launch {
+                            val saved = viewModel.saveDraftNow()
+                            if (saved) {
+                                showDiscardConfirmDialog = false
+                                onBackClick()
+                            } else {
+                                Toast.makeText(
+                                    context,
+                                    "Draft could not be saved. Please stay in the editor and try again.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
                     },
-                    modifier = Modifier.testTag("editor_export_before_exit_button")
+                    modifier = Modifier.testTag("editor_save_draft_exit_yes")
                 ) {
-                    Text("Export first")
+                    Text("Yes")
                 }
             },
             dismissButton = {
-                Row {
-                    TextButton(
-                        onClick = {
-                            showDiscardConfirmDialog = false
-                            viewModel.discardUnsavedChanges()
-                            onBackClick()
-                        },
-                        modifier = Modifier.testTag("editor_discard_exit_button")
-                    ) {
-                        Text("Discard", color = MaterialTheme.colorScheme.error)
-                    }
-                    TextButton(
-                        onClick = {
-                            showDiscardConfirmDialog = false
-                            onBackClick()
-                        },
-                        modifier = Modifier.testTag("editor_keep_draft_exit_button")
-                    ) {
-                        Text("Keep draft & exit")
-                    }
+                TextButton(
+                    onClick = { showDiscardConfirmDialog = false },
+                    modifier = Modifier.testTag("editor_save_draft_exit_no")
+                ) {
+                    Text("No")
                 }
             }
         )
