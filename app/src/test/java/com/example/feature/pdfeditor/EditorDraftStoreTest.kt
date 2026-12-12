@@ -69,7 +69,7 @@ class EditorDraftStoreTest {
             "E", "SIGNATURE", encodedId, "0", "1.0", "2.0", "30.0", "12.0",
             "0.0", "0", "0", "1.0", "4278190080", "2.5", "2",
             "0.1", "0.2", "0.8", "0.9"
-        ).joinToString("\\t")
+        ).joinToString("\t")
 
         val restored = EditorElementCodec.deserializeElement(legacyRecord) as? SignatureElement
 
