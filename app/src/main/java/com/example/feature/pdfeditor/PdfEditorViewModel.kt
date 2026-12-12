@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
@@ -191,19 +192,27 @@ class PdfEditorViewModel(
         // Autosave overlay elements (debounced) so process death does not
         // destroy unsaved edits. Empty state clears the draft.
         viewModelScope.launch {
-            _elements.collectLatest { elements ->
+            combine(_elements, _highlights) { elements, highlights ->
+                elements to highlights
+            }.collectLatest { (elements, highlights) ->
                 val uri = openedDocumentUri
-                if (uri == null || draftSuppressed ||
-                    documentLoading || elements == lastExportedElements
-                ) {
+                if (uri == null || draftSuppressed || documentLoading) {
                     return@collectLatest
                 }
                 delay(350)
+                val elementsChanged = if (lastExportedElements != null) {
+                    elements != lastExportedElements
+                } else {
+                    elements.values.any { it.isNotEmpty() }
+                }
+                val draftIsDirty = sourceReplacedByEdit ||
+                    elementsChanged || highlights != baselineHighlights
                 withContext(Dispatchers.IO) {
-                    if (elements.values.all { it.isEmpty() }) {
-                        EditorDraftStore.clear(EditorDraftStore.draftFile(context.filesDir, uri.toString()))
+                    val file = EditorDraftStore.draftFile(context.filesDir, uri.toString())
+                    if (!draftIsDirty) {
+                        EditorDraftStore.clear(file)
                     } else {
-                        EditorDraftStore.save(EditorDraftStore.draftFile(context.filesDir, uri.toString()), uri.toString(), elements)
+                        EditorDraftStore.save(file, uri.toString(), elements, highlights)
                     }
                 }
             }
@@ -217,15 +226,13 @@ class PdfEditorViewModel(
      */
     fun hasUnsavedChanges(): Boolean {
         if (sourceReplacedByEdit) return true
-        val currentIds = _highlights.value.values.flatten().map { it.id }.toSet()
         val exportedElements = lastExportedElements
         if (exportedElements != null) {
             return _elements.value != exportedElements ||
-                currentIds != lastExportedHighlightIds
+                _highlights.value != baselineHighlights
         }
-        if (_elements.value.values.any { it.isNotEmpty() }) return true
-        val baselineIds = baselineHighlights.values.flatten().map { it.id }.toSet()
-        return baselineIds != currentIds
+        return _elements.value.values.any { it.isNotEmpty() } ||
+            _highlights.value != baselineHighlights
     }
 
     /**
@@ -241,12 +248,14 @@ class PdfEditorViewModel(
             return false
         }
         val snapshot = _elements.value
+        val highlights = _highlights.value
         return withContext(Dispatchers.IO) {
-            if (snapshot.values.all { it.isEmpty() }) {
-                EditorDraftStore.clear(EditorDraftStore.draftFile(context.filesDir, uri.toString()))
+            val file = EditorDraftStore.draftFile(context.filesDir, uri.toString())
+            if (snapshot.values.all { it.isEmpty() } && highlights == baselineHighlights && !sourceReplacedByEdit) {
+                EditorDraftStore.clear(file)
                 true
             } else {
-                EditorDraftStore.save(EditorDraftStore.draftFile(context.filesDir, uri.toString()), uri.toString(), snapshot)
+                EditorDraftStore.save(file, uri.toString(), snapshot, highlights)
             }
         }
     }
@@ -353,19 +362,25 @@ class PdfEditorViewModel(
                     _currentPage.value = 0
                     val dims = renderer.getPageDimensions(0) ?: Pair(595, 842)
                     _pageDimensions.value = dims
-                    // Restore autosaved overlay elements for this document
-                    // (process-death / reopen recovery), if any.
-                    val restoredElements = withContext(Dispatchers.IO) {
-                        EditorDraftStore.load(EditorDraftStore.draftFile(context.filesDir, uri.toString()), uri.toString())
+                    // Restore the complete per-document draft while autosave is
+                    // suppressed. Load source highlights first as the baseline;
+                    // a version-2 draft then overlays its saved highlight state.
+                    val restoredDraft = withContext(Dispatchers.IO) {
+                        EditorDraftStore.loadSnapshot(
+                            EditorDraftStore.draftFile(context.filesDir, uri.toString()),
+                            uri.toString()
+                        )
                     }
                     if (generation != documentGeneration) return@launch
-                    _elements.value = restoredElements ?: emptyMap()
-                    documentLoading = false
+                    _elements.value = restoredDraft?.elementsByPage ?: emptyMap()
                     // Clear again: a render/extraction that ran while the
-                    // document was still opening must not seed the word
-                    // cache for the newly loaded document.
+                    // document was still opening must not seed the word cache.
                     _detectedWords.value = emptyMap()
                     val highlightsLoaded = loadHighlights(activeUri)
+                    if (restoredDraft?.hasHighlightState == true) {
+                        _highlights.value = restoredDraft.highlightsByPage
+                    }
+                    documentLoading = false
                     undoStack.clear()
                     redoStack.clear()
                     if (!highlightsLoaded) {
