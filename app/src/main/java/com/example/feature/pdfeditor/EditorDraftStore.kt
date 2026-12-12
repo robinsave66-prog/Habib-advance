@@ -68,6 +68,32 @@ object EditorDraftStore {
 
     fun clear(file: File) = DraftFiles.clear(file)
 
+    /**
+     * PDF annotation IDs are regenerated when a PDF is read. Reattach a restored
+     * draft highlight to the freshly-read baseline ID when its visible content
+     * is unchanged, so unchanged marks are not mistaken for removals.
+     */
+    fun reconcileHighlightsWithBaseline(
+        restored: Map<Int, List<PdfTextHighlight>>,
+        baseline: Map<Int, List<PdfTextHighlight>>
+    ): Map<Int, List<PdfTextHighlight>> {
+        val matchedBaselineIds = mutableSetOf<String>()
+        return restored.mapValues { (page, marks) ->
+            marks.map { mark ->
+                val match = baseline[page].orEmpty().firstOrNull { original ->
+                    original.id !in matchedBaselineIds &&
+                        original.bounds == mark.bounds &&
+                        original.color == mark.color &&
+                        original.opacity == mark.opacity
+                }
+                if (match == null) mark else {
+                    matchedBaselineIds += match.id
+                    mark.copy(id = match.id)
+                }
+            }
+        }
+    }
+
     fun serialize(
         documentUri: String,
         elementsByPage: Map<Int, List<EditorElement>>,
