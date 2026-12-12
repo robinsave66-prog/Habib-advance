@@ -7,6 +7,10 @@ import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import com.example.engine.office.BoundedZipBudget
+import com.example.engine.office.CountingInputStream
+import com.example.engine.office.OfficePackageLimits
+import com.example.engine.office.ZipLimits
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
@@ -23,6 +27,7 @@ import java.util.zip.Inflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import java.util.UUID
 
 data class ExtractedParagraph(
     val text: String,
@@ -79,7 +84,7 @@ object AdvancedPdfOperationsEngine {
         var pageCounter = 1
 
         for (uri in sourceUris) {
-            val tempSource = File(context.cacheDir, "temp_merge_${System.currentTimeMillis()}_${pageCounter}.pdf")
+            val tempSource = File(context.cacheDir, "temp_merge_${UUID.randomUUID()}_${pageCounter}.pdf")
             try {
                 context.contentResolver.openInputStream(uri)?.use { input ->
                     FileOutputStream(tempSource).use { output -> input.copyTo(output) }
@@ -144,7 +149,7 @@ object AdvancedPdfOperationsEngine {
         val targetFile = File(docsDir, safeName)
 
         val splitDoc = PdfDocument()
-        val tempSource = File(context.cacheDir, "temp_split_${System.currentTimeMillis()}.pdf")
+        val tempSource = File(context.cacheDir, "temp_split_${UUID.randomUUID()}.pdf")
 
         try {
             context.contentResolver.openInputStream(sourceUri)?.use { input ->
@@ -251,14 +256,28 @@ object AdvancedPdfOperationsEngine {
         pdfUri: Uri
     ): List<ExtractedPdfPageData> = withContext(Dispatchers.IO) {
         val pagesData = mutableListOf<ExtractedPdfPageData>()
-        val tempSource = File(context.cacheDir, "temp_ocr_extract_${System.currentTimeMillis()}.pdf")
+        val tempSource = File(context.cacheDir, "temp_ocr_extract_${UUID.randomUUID()}.pdf")
 
         try {
             context.contentResolver.openInputStream(pdfUri)?.use { input ->
                 FileOutputStream(tempSource).use { output -> input.copyTo(output) }
             }
 
-            if (tempSource.exists() && tempSource.length() > 0) {
+            // Gate on PDFBox readability before touching PdfRenderer/ML Kit:
+            // an unreadable, encrypted or page-less file has no extractable
+            // text, and must report that honestly (empty result, so DOCX
+            // conversion fails loudly) instead of depending on how the
+            // native renderer/OCR stack happens to fail on such input.
+            val readablePageCount = if (tempSource.exists() && tempSource.length() > 0) {
+                runCatching {
+                    PDFBoxResourceLoader.init(context)
+                    PDDocument.load(tempSource).use { it.numberOfPages }
+                }.getOrDefault(0)
+            } else {
+                0
+            }
+
+            if (readablePageCount > 0) {
                 val pfd = ParcelFileDescriptor.open(tempSource, ParcelFileDescriptor.MODE_READ_ONLY)
                 val renderer = PdfRenderer(pfd)
                 val pageCount = renderer.pageCount
@@ -355,24 +374,22 @@ object AdvancedPdfOperationsEngine {
                 pfd.close()
             }
         } catch (_: Exception) {
+            // Extraction failure is reported as an empty result below; the
+            // DOCX caller turns that into a loud, honest failure.
+        } catch (_: LinkageError) {
+            // Native PdfRenderer/ML Kit unavailable (e.g. Robolectric, which
+            // has no PdfRenderer shadow): likewise no text was extracted.
+            // UnsatisfiedLinkError is an Error, not an Exception, so the
+            // catch above alone would let it crash the conversion instead
+            // of failing it cleanly.
         } finally {
             tempSource.delete()
         }
 
-        // Final safety guarantee
-        if (pagesData.isEmpty() || pagesData.all { it.paragraphs.isEmpty() }) {
-            pagesData.clear()
-            pagesData.add(
-                ExtractedPdfPageData(
-                    pageNumber = 1,
-                    paragraphs = listOf(
-                        ExtractedParagraph("Habib Advance Editor Document Export", isHeading = true, isBold = true, fontSizePt = 16),
-                        ExtractedParagraph("All document contents were preserved for OpenXML Word processing.")
-                    )
-                )
-            )
-        }
-
+        // Never synthesize body text: when extraction finds nothing (blank,
+        // image-only, encrypted or unreadable PDF) return the empty result
+        // as-is so callers can report failure instead of exporting invented
+        // content as if it came from the source document.
         pagesData
     }
 
@@ -415,6 +432,24 @@ object AdvancedPdfOperationsEngine {
         val targetFile = File(docsDir, safeName)
 
         val pages = extractRichTextFromPdf(context, pdfUri)
+
+        // Fail loudly instead of fabricating a document when no real text
+        // could be extracted. Table-only content still counts as content.
+        // Callers already surface thrown errors to the user (see
+        // DocxConversionScreen's "Conversion failed" toast).
+        val hasExtractedContent = pages.any { page ->
+            page.paragraphs.any { it.text.isNotBlank() } ||
+                page.detectedTables.any { table ->
+                    table.any { row -> row.any { it.isNotBlank() } }
+                }
+        }
+        if (!hasExtractedContent) {
+            throw IllegalStateException(
+                "No readable text could be extracted from this PDF, so no Word " +
+                    "document was created. The PDF may be blank, image-only, " +
+                    "encrypted, or unreadable."
+            )
+        }
 
         // Build complete, valid OpenXML WordprocessingML document
         val docXml = buildString {
@@ -616,12 +651,21 @@ object AdvancedPdfOperationsEngine {
         var paragraphCount = 0
 
         try {
-            ZipInputStream(docxFile.inputStream()).use { zis ->
+            val counting = CountingInputStream(docxFile.inputStream())
+            val budget = BoundedZipBudget(
+                limits = ZipLimits(
+                    maxTotalUncompressedBytes =
+                        OfficePackageLimits.MAX_RETAINED_TOTAL_UNCOMPRESSED_BYTES
+                ),
+                compressedBytesProvider = { counting.bytesRead }
+            )
+            ZipInputStream(counting).use { zis ->
                 var entry = zis.nextEntry
                 while (entry != null) {
-                    if (entry.name == "word/document.xml") {
+                    val safeName = budget.beginEntry(entry.name)
+                    if (!entry.isDirectory && safeName == "word/document.xml") {
                         hasDoc = true
-                        val xml = zis.readBytes().toString(Charsets.UTF_8)
+                        val xml = budget.readEntryBytes(zis, safeName).toString(Charsets.UTF_8)
                         val textRegex = "<w:t[^>]*>(.*?)</w:t>".toRegex()
                         val textMatches = textRegex.findAll(xml)
                         for (m in textMatches) {
@@ -631,9 +675,13 @@ object AdvancedPdfOperationsEngine {
                         val paraRegex = "<w:p[ >]".toRegex()
                         paragraphCount = paraRegex.findAll(xml).count()
                     }
-                    if (entry.name == "[Content_Types].xml") {
+                    if (safeName == "[Content_Types].xml") {
                         hasContentTypes = true
+                        if (!entry.isDirectory) budget.skipEntry(zis, safeName)
+                    } else if (!entry.isDirectory && safeName != "word/document.xml") {
+                        budget.skipEntry(zis, safeName)
                     }
+                    zis.closeEntry()
                     entry = zis.nextEntry
                 }
             }
@@ -649,6 +697,7 @@ object AdvancedPdfOperationsEngine {
     private fun parseDecompressedPdfStreams(pdfFile: File): List<String> {
         val lines = mutableListOf<String>()
         try {
+            if (pdfFile.length() > OfficePackageLimits.MAX_SOURCE_BYTES) return lines
             val bytes = pdfFile.readBytes()
             var offset = 0
             val streamMarker = "stream".toByteArray(Charsets.US_ASCII)
@@ -685,10 +734,15 @@ object AdvancedPdfOperationsEngine {
             val inflater = Inflater(false)
             inflater.setInput(data, start, length)
             val output = ByteArrayOutputStream()
-            val buffer = ByteArray(1024)
+            val buffer = ByteArray(8192)
+            val maxDecompressedBytes = 32 * 1024 * 1024
             while (!inflater.finished()) {
                 val count = inflater.inflate(buffer)
                 if (count <= 0) break
+                if (output.size() + count > maxDecompressedBytes) {
+                    inflater.end()
+                    return null
+                }
                 output.write(buffer, 0, count)
             }
             inflater.end()

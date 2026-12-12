@@ -11,7 +11,9 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.cos.COSArray
 import com.tom_roush.pdfbox.cos.COSDictionary
+import com.tom_roush.pdfbox.cos.COSFloat
 import com.tom_roush.pdfbox.cos.COSName
+import com.tom_roush.pdfbox.cos.COSString
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
@@ -20,11 +22,14 @@ import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
 import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.zip.InflaterInputStream
 
 @RunWith(AndroidJUnit4::class)
 class PdfSecureRedactionInstrumentedTest {
@@ -224,6 +229,203 @@ class PdfSecureRedactionInstrumentedTest {
         } finally {
             source.delete()
             output?.delete()
+        }
+    }
+
+    @Test
+    fun redactedSecretIsNotRecoverableFromOutputBytesOrStreams() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        PDFBoxResourceLoader.init(context)
+        val secret = "ZQXREDACTEDSECRET98765"
+        val source = File(context.cacheDir, "redaction-secret-source.pdf")
+        var output: File? = null
+        PDDocument().use { document ->
+            val page = PDPage(PDRectangle(300f, 400f))
+            document.addPage(page)
+            PDPageContentStream(document, page).use { stream ->
+                stream.beginText()
+                stream.setFont(PDType1Font.HELVETICA, 14f)
+                stream.newLineAtOffset(40f, 205f)
+                stream.showText(secret)
+                stream.endText()
+            }
+            // Annotation, embedded-file name tree, structure alternate text and
+            // document info all carry copies of the secret.
+            page.cosObject.setItem(COSName.ANNOTS, COSArray().apply {
+                add(COSDictionary().apply {
+                    setItem(COSName.SUBTYPE, COSName.getPDFName("Text"))
+                    setItem(COSName.RECT, COSArray().apply {
+                        add(COSFloat(10f)); add(COSFloat(10f))
+                        add(COSFloat(40f)); add(COSFloat(40f))
+                    })
+                    setItem(COSName.getPDFName("Contents"), COSString(secret))
+                })
+            })
+            val catalog = document.documentCatalog.cosObject
+            catalog.setItem(COSName.NAMES, COSDictionary().apply {
+                setItem(COSName.EMBEDDED_FILES, COSDictionary().apply {
+                    setItem(COSName.getPDFName("Names"), COSArray().apply {
+                        add(COSString(secret))
+                        add(COSDictionary())
+                    })
+                })
+            })
+            catalog.setItem(COSName.getPDFName("StructTreeRoot"), COSDictionary().apply {
+                setItem(COSName.getPDFName("ActualText"), COSString(secret))
+            })
+            document.documentInformation.title = secret
+            val untouchedPage = PDPage(PDRectangle(300f, 400f))
+            document.addPage(untouchedPage)
+            PDPageContentStream(document, untouchedPage).use { stream ->
+                stream.beginText()
+                stream.setFont(PDType1Font.HELVETICA, 14f)
+                stream.newLineAtOffset(40f, 205f)
+                stream.showText("KEEP THIS PAGE SEARCHABLE")
+                stream.endText()
+            }
+            document.save(source)
+        }
+        try {
+            output = PdfSecureRedactionEngine(context).redact(
+                Uri.fromFile(source),
+                mapOf(0 to listOf(RectF(35f, 180f, 265f, 215f))),
+                "instrumented-secret-redacted"
+            )
+            val redactedFile = requireNotNull(output)
+            assertSecretAbsentFromSavedPdf(redactedFile, secret)
+            PDDocument.load(redactedFile).use { redacted ->
+                assertTrue(redacted.numberOfPages == 2)
+                val text = PDFTextStripper().getText(redacted)
+                assertFalse(text.contains(secret))
+                assertTrue(text.contains("KEEP THIS PAGE SEARCHABLE"))
+                assertTrue(redacted.pages.all { !it.cosObject.containsKey(COSName.ANNOTS) })
+            }
+        } finally {
+            source.delete()
+            output?.delete()
+        }
+    }
+
+@Test
+    fun redactionOnRotatedCroppedPageLandsWhereSelected() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        PDFBoxResourceLoader.init(context)
+        val source = File(context.cacheDir, "redaction-rotated-crop-source.pdf")
+        var output: File? = null
+        PDDocument().use { document ->
+            val page = PDPage(PDRectangle(300f, 400f))
+            page.cropBox = PDRectangle(50f, 60f, 200f, 250f)
+            page.rotation = 90
+            document.addPage(page)
+            PDPageContentStream(document, page).use { stream ->
+                // Display left half (u < 125) is content y in [60, 185] at rotation 90.
+                stream.setNonStrokingColor(255, 0, 0)
+                stream.addRect(50f, 60f, 200f, 125f)
+                stream.fill()
+            }
+            document.save(source)
+        }
+        try {
+            output = PdfSecureRedactionEngine(context).redact(
+                Uri.fromFile(source),
+                mapOf(0 to listOf(RectF(10f, 10f, 60f, 60f))),
+                "instrumented-rotated-crop-redacted"
+            )
+            ParcelFileDescriptor.open(requireNotNull(output), ParcelFileDescriptor.MODE_READ_ONLY)
+                .use { descriptor ->
+                    PdfRenderer(descriptor).use { renderer ->
+                        val page = renderer.openPage(0)
+                        try {
+                            assertTrue(page.width == 250 && page.height == 200)
+                            val bitmap = Bitmap.createBitmap(
+                                page.width, page.height, Bitmap.Config.ARGB_8888
+                            )
+                            try {
+                                page.render(
+                                    bitmap, null, null,
+                                    PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY
+                                )
+                                fun assertPixel(x: Int, y: Int, check: (Int) -> Boolean, label: String) {
+                                    val pixel = bitmap.getPixel(x, y)
+                                    assertTrue(
+                                        "$label at ($x,$y): ${Integer.toHexString(pixel)}",
+                                        check(pixel)
+                                    )
+                                }
+                                assertPixel(35, 35, {
+                                    Color.red(it) <= 32 && Color.green(it) <= 32 && Color.blue(it) <= 32
+                                }, "Selected area must be black")
+                                assertPixel(100, 100, {
+                                    Color.red(it) >= 200 && Color.green(it) <= 60
+                                }, "Unselected display-left area must stay red")
+                                assertPixel(200, 100, {
+                                    Color.red(it) >= 200 && Color.green(it) >= 200 &&
+                                        Color.blue(it) >= 200
+                                }, "Display-right area must stay white")
+                            } finally {
+                                bitmap.recycle()
+                            }
+                        } finally {
+                            page.close()
+                        }
+                    }
+                }
+        } finally {
+            source.delete()
+            output?.delete()
+        }
+    }
+
+
+    /** Scans raw bytes, hex-encoded forms and every inflated stream for [secret]. */
+    private fun assertSecretAbsentFromSavedPdf(file: File, secret: String) {
+        val bytes = file.readBytes()
+        val rawText = String(bytes, Charsets.ISO_8859_1)
+        assertFalse("Secret must not appear in raw output bytes", rawText.contains(secret))
+        listOf(Charsets.US_ASCII, Charsets.UTF_16BE).forEach { charset ->
+            val hex = secret.toByteArray(charset)
+                .joinToString("") { byte -> "%02X".format(byte.toInt() and 0xFF) }
+            assertFalse(
+                "Secret must not appear hex-encoded in output bytes",
+                rawText.contains(hex, ignoreCase = true)
+            )
+        }
+        var searchFrom = 0
+        while (true) {
+            val streamKeyword = rawText.indexOf("stream", searchFrom)
+            if (streamKeyword < 0) break
+            if (streamKeyword >= 3 && rawText.substring(streamKeyword - 3, streamKeyword) == "end") {
+                searchFrom = streamKeyword + "stream".length
+                continue
+            }
+            var dataStart = streamKeyword + "stream".length
+            if (rawText.startsWith("\r\n", dataStart)) dataStart += 2
+            else if (rawText.startsWith("\n", dataStart) || rawText.startsWith("\r", dataStart)) dataStart += 1
+            val dataEnd = rawText.indexOf("endstream", dataStart)
+            if (dataEnd < 0) break
+            var segmentEnd = dataEnd
+            while (segmentEnd > dataStart &&
+                (bytes[segmentEnd - 1] == '\n'.code.toByte() || bytes[segmentEnd - 1] == '\r'.code.toByte())
+            ) {
+                segmentEnd--
+            }
+            val segment = bytes.copyOfRange(dataStart, segmentEnd)
+            val inflated = runCatching {
+                InflaterInputStream(ByteArrayInputStream(segment)).use { it.readBytes() }
+            }.getOrNull()
+            if (inflated != null) {
+                val inflatedText = String(inflated, Charsets.ISO_8859_1)
+                assertFalse(
+                    "Secret must not appear in any inflated output stream",
+                    inflatedText.contains(secret)
+                )
+                val utf16Secret = String(secret.toByteArray(Charsets.UTF_16BE), Charsets.ISO_8859_1)
+                assertFalse(
+                    "Secret must not appear UTF-16BE in any inflated output stream",
+                    inflatedText.contains(utf16Secret)
+                )
+            }
+            searchFrom = dataEnd + "endstream".length
         }
     }
 }

@@ -1,4 +1,3 @@
-import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
 import java.io.File
 import java.net.URL
 import java.security.MessageDigest
@@ -10,8 +9,6 @@ plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
   alias(libs.plugins.google.devtools.ksp)
-  alias(libs.plugins.secrets)
-  alias(libs.plugins.google.services)
 }
 
 private object PdfCraftBuildConfig {
@@ -195,21 +192,56 @@ tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
   systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2/")
 }
 
-// Configure the Secrets Gradle Plugin to use .env and .env.example files
-// to match the convention used in Web projects.
-secrets {
-  propertiesFileName = ".env"
-  defaultPropertiesFileName = ".env.example"
-  ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+// Surface failing unit tests as GitHub Actions annotations so they are visible
+// through the public check-run annotations API even when job logs are not
+// accessible. No effect on local runs beyond extra console lines.
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+  addTestListener(object : org.gradle.api.tasks.testing.TestListener {
+    override fun beforeSuite(suite: org.gradle.api.tasks.testing.TestDescriptor) {}
+    override fun afterSuite(
+      suite: org.gradle.api.tasks.testing.TestDescriptor,
+      result: org.gradle.api.tasks.testing.TestResult,
+    ) {}
+    override fun beforeTest(testDescriptor: org.gradle.api.tasks.testing.TestDescriptor) {}
+    override fun afterTest(
+      testDescriptor: org.gradle.api.tasks.testing.TestDescriptor,
+      result: org.gradle.api.tasks.testing.TestResult,
+    ) {
+      if (result.resultType == org.gradle.api.tasks.testing.TestResult.ResultType.FAILURE) {
+        val error = result.exception
+        val detail = (error?.stackTraceToString() ?: "no exception")
+          .lineSequence().take(12).joinToString(" | ")
+        val message = "FAILED ${testDescriptor.className} :: ${testDescriptor.name} :: $detail"
+          .replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        println("::error::$message")
+      }
+    }
+  })
 }
 
-googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
+
+// Surface task failures (compile, dependency resolution, tests) as GitHub
+// Actions annotations, visible via the public annotations API.
+gradle.addListener(object : org.gradle.api.execution.TaskExecutionListener {
+  override fun beforeExecute(task: org.gradle.api.Task) {}
+  override fun afterExecute(task: org.gradle.api.Task, state: org.gradle.api.tasks.TaskState) {
+    val failure = state.failure ?: return
+    val causes = generateSequence(failure as Throwable?) { it.cause }
+      .take(8)
+      .joinToString(" <- ") { "${it.javaClass.name}: ${it.message}" }
+    val detail = causes + " || " +
+      (generateSequence(failure as Throwable?) { it.cause }.lastOrNull()
+        ?.stackTraceToString()?.lineSequence()?.take(10)?.joinToString(" | ") ?: "")
+    val message = "TASK FAILED ${task.path} :: $detail"
+      .replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    println("::error::$message")
+  }
+})
 
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
 dependencies {
   implementation(platform(libs.androidx.compose.bom))
-  implementation(platform(libs.firebase.bom))
   // implementation(libs.accompanist.permissions)
   implementation(libs.androidx.activity.compose)
   // implementation(libs.androidx.camera.camera2)
@@ -231,8 +263,6 @@ dependencies {
   implementation(libs.androidx.room.ktx)
   implementation(libs.androidx.room.runtime)
   implementation(libs.coil.compose)
-  implementation(libs.converter.moshi)
-  implementation(libs.firebase.ai)
   // ML Kit Latin OCR used by rich PDF-to-DOCX extraction.
   implementation(libs.mlkit.text.recognition)
   // Task.await() bridge for Google Play Services asynchronous APIs.
@@ -245,13 +275,8 @@ dependencies {
   // implementation(libs.firebase.auth)  // implementation(libs.androidx.credentials)
   // implementation(libs.androidx.credentials.play.services)
   // implementation(libs.googleid)
-  implementation(libs.firebase.appcheck.recaptcha)
-  implementation(libs.firebase.appcheck.debug)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
-  implementation(libs.logging.interceptor)
-  implementation(libs.moshi.kotlin)
-  implementation(libs.okhttp)
   // Tesseract 5 offline OCR (Apache-2.0); Bengali and English models are packaged at build time.
   implementation("cz.adaptech.tesseract4android:tesseract4android:4.9.0")
   // Apache-2.0 PDF object and page manipulation engine.
@@ -259,7 +284,6 @@ dependencies {
   // PdfCraft (MIT OR Apache-2.0) native paragraph editor; UniFFI uses JNA.
   implementation("net.java.dev.jna:jna:5.19.1@aar")
   // implementation(libs.play.services.location)
-  implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)
@@ -274,7 +298,6 @@ dependencies {
   debugImplementation(libs.androidx.compose.ui.test.manifest)
   debugImplementation(libs.androidx.compose.ui.tooling)
   "ksp"(libs.androidx.room.compiler)
-  "ksp"(libs.moshi.kotlin.codegen)
 }
 
 

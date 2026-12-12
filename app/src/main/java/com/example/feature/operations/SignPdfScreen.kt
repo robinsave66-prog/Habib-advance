@@ -6,6 +6,11 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.net.Uri
 import android.widget.Toast
+import com.example.core.state.DraftFiles
+import com.example.core.state.takePersistableReadGrant
+import com.example.core.state.NullableUriSaver
+import com.example.core.state.NullableFileSaver
+import com.example.core.state.ColorSaver
 import com.example.engine.pdfbox.PdfSignatureStampEngine
 import java.io.ByteArrayOutputStream
 import androidx.activity.compose.BackHandler
@@ -79,7 +84,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -89,6 +96,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -97,6 +105,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.ui.components.UniversalResultDialog
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -123,17 +133,36 @@ fun SignPdfScreen(
     val scope = rememberCoroutineScope()
 
     // Mode: 0 = Draw / Studio, 1 = Stamp onto PDF
-    var currentTab by remember { mutableIntStateOf(0) }
+    var currentTab by rememberSaveable(key = "sign_currentTab") { mutableIntStateOf(0) }
 
-    // Strokes & History for Undo/Redo
-    val strokes = remember { mutableStateListOf<BézierStroke>() }
+    // Strokes & History for Undo/Redo. Drawn strokes are file-backed so
+    // process death (or leaving and returning) does not lose a signature
+    // that has not been saved to the library yet.
+    val strokesDraftFile = remember { File(context.filesDir, "signature_strokes_draft_v1.txt") }
+    val strokes = remember {
+        mutableStateListOf<BézierStroke>().apply {
+            addAll(deserializeStrokes(DraftFiles.read(strokesDraftFile)))
+        }
+    }
+    LaunchedEffect(Unit) {
+        snapshotFlow { strokes.toList() }.collectLatest { current ->
+            delay(350)
+            withContext(Dispatchers.IO) {
+                if (current.isEmpty()) {
+                    DraftFiles.clear(strokesDraftFile)
+                } else {
+                    DraftFiles.writeAtomically(strokesDraftFile, serializeStrokes(current))
+                }
+            }
+        }
+    }
     val redoStack = remember { mutableStateListOf<BézierStroke>() }
     var currentPoints = remember { mutableStateListOf<Offset>() }
 
     // Customization states
-    var strokeColor by remember { mutableStateOf(Color(0xFF0F3B66)) }
-    var strokeWidthPx by remember { mutableFloatStateOf(6f) }
-    var strokeAlpha by remember { mutableFloatStateOf(1.0f) }
+    var strokeColor by rememberSaveable(key = "sign_strokeColor", stateSaver = ColorSaver) { mutableStateOf(Color(0xFF0F3B66)) }
+    var strokeWidthPx by rememberSaveable(key = "sign_strokeWidthPx") { mutableFloatStateOf(6f) }
+    var strokeAlpha by rememberSaveable(key = "sign_strokeAlpha") { mutableFloatStateOf(1.0f) }
 
     // Signature Library (stored transparent PNG files)
     val signatureLibrary = remember { mutableStateListOf<File>() }
@@ -149,31 +178,32 @@ fun SignPdfScreen(
     }
 
     // PDF Stamp Selection
-    var selectedPdfUri by remember { mutableStateOf<Uri?>(null) }
-    var selectedPdfName by remember { mutableStateOf<String?>(null) }
-    var targetPageToSign by remember { mutableIntStateOf(1) }
-    var signedOutputName by remember { mutableStateOf("Signed_Document_${System.currentTimeMillis() % 10000}.pdf") }
+    var selectedPdfUri by rememberSaveable(key = "sign_selectedPdfUri", stateSaver = NullableUriSaver) { mutableStateOf<Uri?>(null) }
+    var selectedPdfName by rememberSaveable(key = "sign_selectedPdfName") { mutableStateOf<String?>(null) }
+    var targetPageToSign by rememberSaveable(key = "sign_targetPageToSign") { mutableIntStateOf(1) }
+    var signedOutputName by rememberSaveable(key = "sign_signedOutputName") { mutableStateOf("Signature_Stamped_Document_${System.currentTimeMillis() % 10000}.pdf") }
     var isSigning by remember { mutableStateOf(false) }
-    var selectedSignatureFile by remember { mutableStateOf<File?>(null) }
-    var signatureHorizontalPosition by remember { mutableFloatStateOf(0.78f) }
-    var signatureVerticalPosition by remember { mutableFloatStateOf(0.08f) }
-    var signatureWidthFraction by remember { mutableFloatStateOf(0.38f) }
+    var selectedSignatureFile by rememberSaveable(key = "sign_selectedSignatureFile", stateSaver = NullableFileSaver) { mutableStateOf<File?>(null) }
+    var signatureHorizontalPosition by rememberSaveable(key = "sign_signatureHorizontalPosition") { mutableFloatStateOf(0.78f) }
+    var signatureVerticalPosition by rememberSaveable(key = "sign_signatureVerticalPosition") { mutableFloatStateOf(0.08f) }
+    var signatureWidthFraction by rememberSaveable(key = "sign_signatureWidthFraction") { mutableFloatStateOf(0.38f) }
 
     // Universal Result Dialog state
     var resultDialogFile by remember { mutableStateOf<File?>(null) }
     var resultDialogMime by remember { mutableStateOf("application/pdf") }
-    var resultDialogTitle by remember { mutableStateOf("Document Signed!") }
+    var resultDialogTitle by remember { mutableStateOf("Signature Stamp Applied") }
 
     // SAF Document Picker for PDF to Sign
     val pickPdfLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
+            context.takePersistableReadGrant(uri)
             selectedPdfUri = uri
             val name = queryDocName(context, uri) ?: "Document.pdf"
             selectedPdfName = name
             val base = name.substringBeforeLast(".")
-            signedOutputName = "${base}_signed.pdf"
+            signedOutputName = "${base}_signature-stamped.pdf"
         }
     }
 
@@ -530,7 +560,7 @@ fun SignPdfScreen(
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(selectedPdfName ?: "Document.pdf", fontWeight = FontWeight.SemiBold)
-                                        Text("Selected for digital stamp", style = MaterialTheme.typography.labelSmall)
+                                        Text("Selected for signature stamp (visual only)", style = MaterialTheme.typography.labelSmall)
                                     }
                                 }
                             }
@@ -580,7 +610,14 @@ fun SignPdfScreen(
                         }
                     }
 
-                    // Execute Sign Button
+                    Text(
+                        "This places a picture of your signature on the page. It is not a " +
+                            "cryptographic or certificate-based digital signature: it does not " +
+                            "prove who signed, and later changes to the PDF are not detected.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    // Execute stamp button
                     Button(
                         onClick = {
                             if (strokes.isEmpty() && selectedSignatureFile == null) {
@@ -616,9 +653,9 @@ fun SignPdfScreen(
                                     onRegisterGeneratedFile(Uri.fromFile(result), result.name)
                                     resultDialogFile = result
                                     resultDialogMime = "application/pdf"
-                                    resultDialogTitle = "PDF Signed Successfully!"
+                                    resultDialogTitle = "Signature Stamp Applied"
                                 } catch (e: Exception) {
-                                    Toast.makeText(context, "Signing failed: ${e.message}", Toast.LENGTH_LONG).show()
+                                    Toast.makeText(context, "Applying signature stamp failed: ${e.message}", Toast.LENGTH_LONG).show()
                                 } finally {
                                     isSigning = false
                                 }
@@ -638,7 +675,7 @@ fun SignPdfScreen(
                         } else {
                             Icon(Icons.Default.Draw, contentDescription = null)
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Apply Signature & Export PDF")
+                            Text("Apply Signature Stamp & Export PDF")
                         }
                     }
                 }
@@ -664,7 +701,7 @@ fun SignPdfScreen(
                 redoStack.clear()
                 selectedPdfUri = null
             },
-            anotherActionLabel = "Sign Another"
+            anotherActionLabel = "Stamp Another"
         )
     }
 }
@@ -711,7 +748,7 @@ private fun renderSmoothStrokesToBitmap(strokes: List<BézierStroke>, width: Int
 
     for (s in strokes) {
         if (s.points.size > 1) {
-            paint.color = s.color.hashCode()
+            paint.color = s.color.toArgb()
             paint.alpha = (s.alpha * 255).toInt().coerceIn(0, 255)
             paint.strokeWidth = s.strokeWidth
 
@@ -741,4 +778,47 @@ private fun queryDocName(context: Context, uri: Uri): String? {
         }
     } catch (_: Exception) {}
     return name
+}
+
+
+/** Compact, versioned text format for the unsaved signature draft. */
+private fun serializeStrokes(strokes: List<BézierStroke>): String {
+    val encoder = java.util.Base64.getEncoder()
+    return buildString {
+        append("HABIB_SIGNATURE_DRAFT\t1\n")
+        strokes.forEach { stroke ->
+            val points = stroke.points.joinToString(";") { "${it.x},${it.y}" }
+            val encodedPoints = encoder.encodeToString(points.toByteArray(Charsets.UTF_8))
+            append(stroke.color.toArgb()).append('\t')
+                .append(stroke.strokeWidth).append('\t')
+                .append(stroke.alpha).append('\t')
+                .append(encodedPoints).append('\n')
+        }
+    }
+}
+
+private fun deserializeStrokes(serialized: String?): List<BézierStroke> {
+    if (serialized.isNullOrBlank()) return emptyList()
+    val lines = serialized.lineSequence().toList()
+    if (lines.firstOrNull() != "HABIB_SIGNATURE_DRAFT\t1") return emptyList()
+    val decoder = java.util.Base64.getDecoder()
+    return lines.drop(1).mapNotNull { line ->
+        val fields = line.split('\t')
+        if (fields.size != 4) return@mapNotNull null
+        val color = fields[0].toIntOrNull() ?: return@mapNotNull null
+        val width = fields[1].toFloatOrNull()?.takeIf { it.isFinite() && it > 0f } ?: return@mapNotNull null
+        val alpha = fields[2].toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: return@mapNotNull null
+        val pointText = runCatching { String(decoder.decode(fields[3]), Charsets.UTF_8) }.getOrNull()
+            ?: return@mapNotNull null
+        val points = pointText.split(';').mapNotNull { pair ->
+            val xy = pair.split(',')
+            if (xy.size != 2) null else {
+                val x = xy[0].toFloatOrNull()
+                val y = xy[1].toFloatOrNull()
+                if (x == null || y == null || !x.isFinite() || !y.isFinite()) null
+                else Offset(x, y)
+            }
+        }
+        if (points.size < 2) null else BézierStroke(points, Color(color), width, alpha)
+    }
 }

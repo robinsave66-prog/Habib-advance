@@ -1,0 +1,157 @@
+package com.example.engine.editor
+
+import java.util.Base64
+
+/**
+ * Line codec for [EditorElement]s, shared by the document-creator draft
+ * and the PDF-editor draft. Tab-separated; free-text fields are Base64url
+ * so arbitrary user text round-trips exactly. Pure JVM, unit-testable.
+ */
+object EditorElementCodec {
+
+    const val MAX_SIGNATURE_POINTS = 100_000
+
+    fun serializeElement(page: Int, element: EditorElement): String {
+        val f = mutableListOf<String>()
+        f += "E"
+        f += when (element) {
+            is TextElement -> "TEXT"
+            is ImageElement -> "IMAGE"
+            is ShapeElement -> "SHAPE"
+            is SignatureElement -> "SIGNATURE"
+        }
+        // Common fields. The map key (page) wins over element.pageIndex so
+        // a draft always restores elements onto the page they were shown on.
+        f += enc(element.id)
+        f += page.toString()
+        f += element.x.toString()
+        f += element.y.toString()
+        f += element.width.toString()
+        f += element.height.toString()
+        f += element.rotationDegrees.toString()
+        f += element.zIndex.toString()
+        f += bool(element.isLocked)
+        f += element.opacity.toString()
+        when (element) {
+            is TextElement -> {
+                f += enc(element.text)
+                f += element.fontSizePt.toString()
+                f += enc(element.fontName)
+                f += bool(element.isBold)
+                f += bool(element.isItalic)
+                f += bool(element.isUnderline)
+                f += element.textColor.toString()
+                f += element.backgroundColor?.toString() ?: ""
+                f += enc(element.textAlign)
+            }
+            is ImageElement -> {
+                f += enc(element.imageUri)
+                f += bool(element.maintainAspectRatio)
+            }
+            is ShapeElement -> {
+                f += element.shapeType.name
+                f += element.strokeColor.toString()
+                f += element.fillColor?.toString() ?: ""
+                f += element.strokeWidthPt.toString()
+            }
+            is SignatureElement -> {
+                f += element.inkColor.toString()
+                f += element.inkWidthPt.toString()
+                val points = element.pathPoints.take(MAX_SIGNATURE_POINTS)
+                f += points.size.toString()
+                for ((px, py) in points) {
+                    f += px.toString()
+                    f += py.toString()
+                }
+            }
+        }
+        return f.joinToString("\t")
+    }
+
+    fun deserializeElement(line: String): EditorElement? = runCatching {
+        val f = line.split('\t')
+        require(f.size >= 12 && f[0] == "E")
+        val type = f[1]
+        val id = dec(f[2])
+        val pageIndex = f[3].toInt()
+        val x = f[4].toFloat()
+        val y = f[5].toFloat()
+        val width = f[6].toFloat()
+        val height = f[7].toFloat()
+        val rotation = f[8].toFloat()
+        val zIndex = f[9].toInt()
+        val locked = f[10] == "1"
+        val opacity = f[11].toFloat()
+        when (type) {
+            "TEXT" -> {
+                require(f.size == 21)
+                TextElement(
+                    id = id, pageIndex = pageIndex, x = x, y = y,
+                    width = width, height = height, rotationDegrees = rotation,
+                    zIndex = zIndex, isLocked = locked, opacity = opacity,
+                    text = dec(f[12]),
+                    fontSizePt = f[13].toFloat(),
+                    fontName = dec(f[14]),
+                    isBold = f[15] == "1",
+                    isItalic = f[16] == "1",
+                    isUnderline = f[17] == "1",
+                    textColor = f[18].toLong(),
+                    backgroundColor = f[19].takeIf { it.isNotEmpty() }?.toLong(),
+                    textAlign = dec(f[20])
+                )
+            }
+            "IMAGE" -> {
+                require(f.size == 14)
+                ImageElement(
+                    id = id, pageIndex = pageIndex, x = x, y = y,
+                    width = width, height = height, rotationDegrees = rotation,
+                    zIndex = zIndex, isLocked = locked, opacity = opacity,
+                    imageUri = dec(f[12]),
+                    maintainAspectRatio = f[13] == "1"
+                )
+            }
+            "SHAPE" -> {
+                require(f.size == 16)
+                ShapeElement(
+                    id = id, pageIndex = pageIndex, x = x, y = y,
+                    width = width, height = height, rotationDegrees = rotation,
+                    zIndex = zIndex, isLocked = locked, opacity = opacity,
+                    shapeType = enumOrDefault(f[12], ShapeType.RECTANGLE),
+                    strokeColor = f[13].toLong(),
+                    fillColor = f[14].takeIf { it.isNotEmpty() }?.toLong(),
+                    strokeWidthPt = f[15].toFloat()
+                )
+            }
+            "SIGNATURE" -> {
+                require(f.size >= 15)
+                val pointCount = f[14].toInt().coerceIn(0, MAX_SIGNATURE_POINTS)
+                require(f.size == 15 + pointCount * 2)
+                val points = ArrayList<Pair<Float, Float>>(pointCount)
+                for (i in 0 until pointCount) {
+                    points += f[15 + i * 2].toFloat() to f[16 + i * 2].toFloat()
+                }
+                SignatureElement(
+                    id = id, pageIndex = pageIndex, x = x, y = y,
+                    width = width, height = height, rotationDegrees = rotation,
+                    zIndex = zIndex, isLocked = locked, opacity = opacity,
+                    pathPoints = points,
+                    inkColor = f[12].toLong(),
+                    inkWidthPt = f[13].toFloat()
+                )
+            }
+            else -> null
+        }
+    }.getOrNull()
+
+    private fun bool(value: Boolean): String = if (value) "1" else "0"
+
+    private fun enc(value: String): String =
+        Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(value.toByteArray(Charsets.UTF_8))
+
+    private fun dec(value: String): String =
+        String(Base64.getUrlDecoder().decode(value), Charsets.UTF_8)
+
+    private inline fun <reified T : Enum<T>> enumOrDefault(name: String, default: T): T =
+        runCatching { enumValueOf<T>(name) }.getOrDefault(default)
+}

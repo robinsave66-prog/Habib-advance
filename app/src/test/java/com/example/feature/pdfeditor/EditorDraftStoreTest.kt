@@ -1,0 +1,216 @@
+package com.example.feature.pdfeditor
+
+import com.example.engine.editor.TextElement
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+import java.util.Base64
+
+class EditorDraftStoreTest {
+
+    private val elements = mapOf(
+        0 to listOf(
+            TextElement(
+                id = "a", pageIndex = 0, x = 10f, y = 20f, width = 200f, height = 40f,
+                text = "নোট", isBold = true
+            )
+        ),
+        3 to listOf(
+            TextElement(
+                id = "b", pageIndex = 3, x = 5f, y = 6f, width = 100f, height = 30f,
+                text = "page four"
+            )
+        )
+    )
+
+    @Test
+    fun draftRoundTripsForSameDocument() {
+        val uri = "content://com.android.providers.downloads.documents/document/123"
+        val restored = EditorDraftStore.deserialize(
+            EditorDraftStore.serialize(uri, elements), uri
+        )
+        assertEquals(elements, restored)
+    }
+
+    @Test
+    fun draftForDifferentDocumentIsIgnored() {
+        val text = EditorDraftStore.serialize("content://a/1", elements)
+        assertNull(EditorDraftStore.deserialize(text, "content://a/2"))
+    }
+
+    @Test
+    fun corruptDraftIsIgnored() {
+        assertNull(EditorDraftStore.deserialize("garbage", "content://a/1"))
+        assertNull(EditorDraftStore.deserialize("", "content://a/1"))
+    }
+
+    @Test
+    fun sourceRecoveryRestoresWorkingPdfForMatchingOriginalDocument() {
+        val filesDir = Files.createTempDirectory("editor-recovery").toFile()
+        try {
+            val documentsDir = File(filesDir, "documents").apply { mkdirs() }
+            val workingPdf = File(documentsDir, "edited.pdf").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val originalUri = "content://provider/document/original"
+
+            assertEquals(true, EditorSourceRecoveryStore.save(filesDir, originalUri, workingPdf))
+            assertEquals(workingPdf.canonicalFile,
+                EditorSourceRecoveryStore.load(filesDir, originalUri))
+        } finally {
+            filesDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun openingDifferentDocumentDoesNotEraseRecoveryRecord() {
+        val filesDir = Files.createTempDirectory("editor-recovery-other").toFile()
+        try {
+            val documentsDir = File(filesDir, "documents").apply { mkdirs() }
+            val workingPdf = File(documentsDir, "edited.pdf").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val originalUri = "content://provider/document/original"
+
+            assertEquals(true, EditorSourceRecoveryStore.save(filesDir, originalUri, workingPdf))
+            assertNull(EditorSourceRecoveryStore.load(filesDir, "content://provider/document/other"))
+            assertEquals(workingPdf.canonicalFile,
+                EditorSourceRecoveryStore.load(filesDir, originalUri))
+        } finally {
+            filesDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun draftsForDifferentDocumentsUseSeparateFiles() {
+        val filesDir = Files.createTempDirectory("editor-drafts-per-document").toFile()
+        try {
+            val firstUri = "content://provider/document/first"
+            val secondUri = "content://provider/document/second"
+            val firstFile = EditorDraftStore.draftFile(filesDir, firstUri)
+            val secondFile = EditorDraftStore.draftFile(filesDir, secondUri)
+
+            assertEquals(false, firstFile == secondFile)
+            assertEquals(true, EditorDraftStore.save(firstFile, firstUri, elements))
+            assertEquals(true, EditorDraftStore.save(secondFile, secondUri, emptyMap()))
+            assertEquals(elements, EditorDraftStore.load(firstFile, firstUri))
+            assertEquals(emptyMap<Int, List<com.example.engine.editor.EditorElement>>(),
+                EditorDraftStore.load(secondFile, secondUri))
+        } finally {
+            filesDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun sourceRecoveryRecordsForDifferentDocumentsCoexist() {
+        val filesDir = Files.createTempDirectory("editor-recovery-per-document").toFile()
+        try {
+            val documentsDir = File(filesDir, "documents").apply { mkdirs() }
+            val firstPdf = File(documentsDir, "first.pdf").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val secondPdf = File(documentsDir, "second.pdf").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+            val firstUri = "content://provider/document/first"
+            val secondUri = "content://provider/document/second"
+
+            assertEquals(true, EditorSourceRecoveryStore.save(filesDir, firstUri, firstPdf))
+            assertEquals(true, EditorSourceRecoveryStore.save(filesDir, secondUri, secondPdf))
+            assertEquals(firstPdf.canonicalFile, EditorSourceRecoveryStore.load(filesDir, firstUri))
+            assertEquals(secondPdf.canonicalFile, EditorSourceRecoveryStore.load(filesDir, secondUri))
+            EditorSourceRecoveryStore.clear(filesDir, firstUri)
+            assertNull(EditorSourceRecoveryStore.load(filesDir, firstUri))
+            assertEquals(secondPdf.canonicalFile, EditorSourceRecoveryStore.load(filesDir, secondUri))
+        } finally {
+            filesDir.deleteRecursively()
+        }
+    }
+
+
+    @Test
+    fun legacySingleDraftMigratesOnlyForMatchingDocument() {
+        val filesDir = Files.createTempDirectory("editor-draft-migration").toFile()
+        try {
+            val uri = "content://provider/document/legacy"
+            val legacy = File(filesDir, "editor_draft_v1.txt")
+            legacy.writeText(EditorDraftStore.serialize(uri, elements))
+            val current = EditorDraftStore.draftFile(filesDir, uri)
+
+            assertEquals(elements, EditorDraftStore.load(current, uri))
+            assertEquals(true, current.isFile)
+            assertEquals(false, legacy.exists())
+        } finally {
+            filesDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun legacyDraftForAnotherDocumentIsPreserved() {
+        val filesDir = Files.createTempDirectory("editor-draft-migration-mismatch").toFile()
+        try {
+            val legacy = File(filesDir, "editor_draft_v1.txt")
+            legacy.writeText(EditorDraftStore.serialize("content://provider/document/other", elements))
+            val requestedUri = "content://provider/document/requested"
+            val current = EditorDraftStore.draftFile(filesDir, requestedUri)
+
+            assertNull(EditorDraftStore.load(current, requestedUri))
+            assertEquals(true, legacy.isFile)
+        } finally {
+            filesDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun legacySourceRecoveryManifestMigratesForMatchingDocument() {
+        val filesDir = Files.createTempDirectory("editor-recovery-migration").toFile()
+        try {
+            val documentsDir = File(filesDir, "documents").apply { mkdirs() }
+            val workingPdf = File(documentsDir, "legacy-edited.pdf").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val uri = "content://provider/document/legacy"
+            fun enc(value: String) = Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(value.toByteArray(Charsets.UTF_8))
+            val legacy = File(filesDir, "editor_source_recovery_v1.txt")
+            legacy.writeText(listOf(
+                "HABIB_EDITOR_SOURCE_RECOVERY\t1",
+                enc(uri),
+                enc(workingPdf.name)
+            ).joinToString("\n", postfix = "\n"))
+
+            assertEquals(workingPdf.canonicalFile, EditorSourceRecoveryStore.load(filesDir, uri))
+            assertEquals(true, EditorSourceRecoveryStore.manifestFile(filesDir, uri).isFile)
+            assertEquals(false, legacy.exists())
+        } finally {
+            filesDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun legacySourceRecoveryForAnotherDocumentIsPreserved() {
+        val filesDir = Files.createTempDirectory("editor-recovery-migration-mismatch").toFile()
+        try {
+            val documentsDir = File(filesDir, "documents").apply { mkdirs() }
+            val workingPdf = File(documentsDir, "legacy-edited.pdf").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            fun enc(value: String) = Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(value.toByteArray(Charsets.UTF_8))
+            val legacy = File(filesDir, "editor_source_recovery_v1.txt")
+            legacy.writeText(listOf(
+                "HABIB_EDITOR_SOURCE_RECOVERY\t1",
+                enc("content://provider/document/other"),
+                enc(workingPdf.name)
+            ).joinToString("\n", postfix = "\n"))
+
+            assertNull(EditorSourceRecoveryStore.load(filesDir, "content://provider/document/requested"))
+            assertEquals(true, legacy.isFile)
+        } finally {
+            filesDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun sourceRecoveryRejectsFilesOutsideDocumentsDirectory() {
+        val filesDir = Files.createTempDirectory("editor-recovery-path").toFile()
+        try {
+            val outsidePdf = File(filesDir, "outside.pdf").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            assertEquals(false,
+                EditorSourceRecoveryStore.save(filesDir, "content://provider/document/original", outsidePdf))
+        } finally {
+            filesDir.deleteRecursively()
+        }
+    }
+
+}

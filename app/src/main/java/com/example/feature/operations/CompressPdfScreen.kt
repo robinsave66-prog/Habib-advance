@@ -51,6 +51,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -60,6 +61,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.core.state.takePersistableReadGrant
+import com.example.core.state.NullableUriSaver
 import com.example.core.sharing.FileSharingManager
 import com.example.engine.core.AdvancedPdfOperationsEngine
 import com.example.feature.filemanager.formatFileSize
@@ -77,11 +80,11 @@ fun CompressPdfScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var selectedUri by remember { mutableStateOf<Uri?>(null) }
-    var selectedFileName by remember { mutableStateOf<String?>(null) }
-    var selectedFileSize by remember { mutableStateOf<Long?>(null) }
-    var compressionLevel by remember { mutableStateOf("Medium") }
-    var outputNameInput by remember { mutableStateOf("Compressed_Document_${System.currentTimeMillis() % 10000}.pdf") }
+    var selectedUri by rememberSaveable(key = "compress_selectedUri", stateSaver = NullableUriSaver) { mutableStateOf<Uri?>(null) }
+    var selectedFileName by rememberSaveable(key = "compress_selectedFileName") { mutableStateOf<String?>(null) }
+    var selectedFileSize by rememberSaveable(key = "compress_selectedFileSize") { mutableStateOf<Long?>(null) }
+    var compressionLevel by rememberSaveable(key = "compress_compressionLevel") { mutableStateOf("Medium") }
+    var outputNameInput by rememberSaveable(key = "compress_outputNameInput") { mutableStateOf("Compressed_Document_${System.currentTimeMillis() % 10000}.pdf") }
 
     var isCompressing by remember { mutableStateOf(false) }
     var resultSuccessFile by remember { mutableStateOf<File?>(null) }
@@ -91,6 +94,7 @@ fun CompressPdfScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
+            context.takePersistableReadGrant(uri)
             selectedUri = uri
             val name = queryDocName(context, uri) ?: "Document.pdf"
             selectedFileName = name

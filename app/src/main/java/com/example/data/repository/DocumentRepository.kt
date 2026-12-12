@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
 import com.example.data.local.dao.DocumentDao
@@ -34,6 +35,17 @@ class DocumentRepository(
         isSample: Boolean = false,
         localPath: String? = null
     ): DocumentEntity {
+        // Take a persistable read grant where the picker offered one, so a
+        // document restored after process death / reboot (saved nav state,
+        // recent list) can still be opened. file:// and intent URIs do not
+        // support this and throw SecurityException, which is fine.
+        if (uri.scheme == "content") {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+        }
         val uriString = uri.toString()
         val existing = documentDao.getDocumentByUri(uriString)
 

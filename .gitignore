@@ -16,3 +16,20 @@
 local.properties
 .env
 debug.keystore
+
+# Signing / secrets / release artifacts (never commit)
+*.keystore
+*.jks
+*.p12
+*.pem
+*.key
+google-services.json
+.env.*
+!.env.example
+*.apk
+*.aab
+*.apks
+key.properties
+signing.properties
+# OCR models are downloaded at build time
+app/src/main/assets/tessdata/*.traineddata

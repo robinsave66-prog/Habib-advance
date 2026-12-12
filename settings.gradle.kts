@@ -22,7 +22,16 @@ dependencyResolutionManagement {
     // Google-hosted Maven Central mirror avoids transient 429 rate limits from repo.maven.apache.org.
     maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }
     mavenCentral()
-    maven { url = uri("https://jitpack.io") }
+    // JitPack is restricted to the groups only published there
+    // (com.github.* and cz.adaptech tesseract4android) so it can never
+    // shadow artifacts that should come from Google/Maven Central.
+    maven {
+      url = uri("https://jitpack.io")
+      content {
+        includeGroupByRegex("com\\.github\\..*")
+        includeGroupByRegex("cz\\.adaptech(\\..*)?")
+      }
+    }
   }
 }
 

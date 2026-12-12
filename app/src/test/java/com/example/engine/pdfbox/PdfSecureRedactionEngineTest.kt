@@ -10,6 +10,9 @@ import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
+import com.tom_roush.pdfbox.contentstream.operator.Operator
+import com.tom_roush.pdfbox.cos.COSNumber
+import com.tom_roush.pdfbox.pdfparser.PDFStreamParser
 import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import org.junit.Assert.assertEquals
@@ -193,6 +196,71 @@ class PdfSecureRedactionEngineTest {
         } finally {
             bitmap.recycle()
             output.delete()
+        }
+    }
+
+    @Test
+    fun rasterizedReplacementMapsDisplayImageIntoRotatedCroppedPage() {
+        val output = File(context.cacheDir, "secure-redaction-rotated-crop-test.pdf")
+        // Display size of a 200x250 CropBox at rotation 90 is 250x200.
+        val bitmap = Bitmap.createBitmap(250, 200, Bitmap.Config.ARGB_8888)
+        try {
+            bitmap.eraseColor(Color.WHITE)
+            PDDocument().use { document ->
+                val page = PDPage(PDRectangle(300f, 400f))
+                page.cropBox = PDRectangle(50f, 60f, 200f, 250f)
+                page.rotation = 90
+                document.addPage(page)
+                engine.replacePageWithRasterizedImage(document, page, bitmap, 250f, 200f)
+                document.save(output)
+            }
+            PDDocument.load(output).use { result ->
+                val page = result.getPage(0)
+                assertEquals(90, page.rotation)
+                assertEquals(50f, page.cropBox.lowerLeftX, 0.01f)
+                assertEquals(60f, page.cropBox.lowerLeftY, 0.01f)
+                val parser = PDFStreamParser(page)
+                parser.parse()
+                val tokens = parser.tokens
+                val cmIndex = tokens.indexOfFirst { (it as? Operator)?.name == "cm" }
+                assertTrue("Replacement image must be placed with a transform", cmIndex >= 6)
+                val values = (cmIndex - 6 until cmIndex).map {
+                    (tokens[it] as COSNumber).floatValue()
+                }
+                // (s,t) -> (cropX + cropWidth - t, cropY + s): undoing the clockwise
+                // page rotation and honouring the CropBox origin.
+                assertEquals(listOf(0f, 1f, -1f, 0f, 250f, 60f), values)
+            }
+        } finally {
+            bitmap.recycle()
+            output.delete()
+        }
+    }
+
+    @Test
+    fun hiddenTextOnUntouchedPagesIsDetectedForWarning() {
+        PDDocument().use { document ->
+            val visible = PDPage(PDRectangle(300f, 400f))
+            document.addPage(visible)
+            PDPageContentStream(document, visible).use { stream ->
+                stream.beginText()
+                stream.setFont(PDType1Font.HELVETICA, 12f)
+                stream.newLineAtOffset(40f, 200f)
+                stream.showText("VISIBLE TEXT")
+                stream.endText()
+            }
+            val hidden = PDPage(PDRectangle(300f, 400f))
+            document.addPage(hidden)
+            PDPageContentStream(document, hidden).use { stream ->
+                stream.beginText()
+                stream.setFont(PDType1Font.HELVETICA, 12f)
+                stream.newLineAtOffset(40f, 200f)
+                // Rendering mode 3: invisible but extractable.
+                stream.appendRawCommands("3 Tr ")
+                stream.showText("HIDDEN TEXT")
+                stream.endText()
+            }
+            assertEquals(listOf(2), engine.pagesWithHiddenText(document, listOf(0, 1)))
         }
     }
 }

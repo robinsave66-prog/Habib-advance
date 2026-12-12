@@ -54,6 +54,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -64,6 +65,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.core.state.takePersistableReadGrant
+import com.example.core.state.NullableUriSaver
 import com.example.core.sharing.FileSharingManager
 import com.example.engine.core.AdvancedPdfOperationsEngine
 import com.example.feature.filemanager.formatFileSize
@@ -96,11 +99,11 @@ fun DocxConversionScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var currentMode by remember { mutableStateOf(initialMode) }
-    var selectedUri by remember { mutableStateOf<Uri?>(null) }
-    var selectedFileName by remember { mutableStateOf<String?>(null) }
-    var selectedFileSize by remember { mutableStateOf<Long?>(null) }
-    var outputNameInput by remember {
+    var currentMode by rememberSaveable(key = "docx_currentMode") { mutableStateOf(initialMode) }
+    var selectedUri by rememberSaveable(key = "docx_selectedUri", stateSaver = NullableUriSaver) { mutableStateOf<Uri?>(null) }
+    var selectedFileName by rememberSaveable(key = "docx_selectedFileName") { mutableStateOf<String?>(null) }
+    var selectedFileSize by rememberSaveable(key = "docx_selectedFileSize") { mutableStateOf<Long?>(null) }
+    var outputNameInput by rememberSaveable(key = "docx_outputNameInput") {
         mutableStateOf(
             if (initialMode == DocxConversionMode.PDF_TO_WORD) "Converted_Document.docx"
             else "Converted_Document.pdf"
@@ -108,10 +111,10 @@ fun DocxConversionScreen(
     }
 
     // Word to PDF Page Settings
-    var selectedPageSize by remember { mutableStateOf(WordPageSize.A4) }
-    var selectedOrientation by remember { mutableStateOf(WordPageOrientation.PORTRAIT) }
-    var selectedMargins by remember { mutableStateOf(WordPageMargins.NORMAL) }
-    var includePageNumbers by remember { mutableStateOf(true) }
+    var selectedPageSize by rememberSaveable(key = "docx_selectedPageSize") { mutableStateOf(WordPageSize.A4) }
+    var selectedOrientation by rememberSaveable(key = "docx_selectedOrientation") { mutableStateOf(WordPageOrientation.PORTRAIT) }
+    var selectedMargins by rememberSaveable(key = "docx_selectedMargins") { mutableStateOf(WordPageMargins.NORMAL) }
+    var includePageNumbers by rememberSaveable(key = "docx_includePageNumbers") { mutableStateOf(true) }
     var wordToPdfReport by remember { mutableStateOf<WordToPdfConversionReport?>(null) }
 
     var isConverting by remember { mutableStateOf(false) }
@@ -122,6 +125,7 @@ fun DocxConversionScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
+            context.takePersistableReadGrant(uri)
             selectedUri = uri
             val name = queryDocName(context, uri) ?: if (currentMode == DocxConversionMode.PDF_TO_WORD) "source.pdf" else "source.docx"
             selectedFileName = name
