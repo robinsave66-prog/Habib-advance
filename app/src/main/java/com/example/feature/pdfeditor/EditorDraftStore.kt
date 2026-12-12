@@ -19,6 +19,7 @@ import java.security.MessageDigest
 object EditorDraftStore {
 
     private const val DRAFT_FILE_PREFIX = "editor_draft_v1_"
+    private const val LEGACY_DRAFT_FILE_NAME = "editor_draft_v1.txt"
     private const val HEADER = "HABIB_EDITOR_DRAFT"
     private const val VERSION = 1
     private const val MAX_ELEMENTS = 10_000
@@ -36,8 +37,19 @@ object EditorDraftStore {
         DraftFiles.writeAtomically(file, serialize(documentUri, elementsByPage))
 
     /** Elements for [documentUri], or null if no matching draft exists. */
-    fun load(file: File, documentUri: String): Map<Int, List<EditorElement>>? =
-        DraftFiles.read(file)?.let { deserialize(it, documentUri) }
+    fun load(file: File, documentUri: String): Map<Int, List<EditorElement>>? {
+        val currentText = DraftFiles.read(file)
+        if (currentText != null) return deserialize(currentText, documentUri)
+
+        // Migrate the previous single-draft format only when it belongs to
+        // this exact document. Keep the legacy file if validation or writing fails.
+        val legacyFile = File(file.parentFile, LEGACY_DRAFT_FILE_NAME)
+        val legacyText = DraftFiles.read(legacyFile) ?: return null
+        val legacyDraft = deserialize(legacyText, documentUri) ?: return null
+        if (!DraftFiles.writeAtomically(file, legacyText)) return null
+        DraftFiles.clear(legacyFile)
+        return legacyDraft
+    }
 
     fun clear(file: File) = DraftFiles.clear(file)
 
