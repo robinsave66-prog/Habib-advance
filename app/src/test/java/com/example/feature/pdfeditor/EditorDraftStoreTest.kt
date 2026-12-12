@@ -1,5 +1,6 @@
 package com.example.feature.pdfeditor
 
+import com.example.engine.editor.EditorElementCodec
 import com.example.engine.editor.TextElement
 import com.example.engine.editor.SignatureElement
 import com.example.engine.editor.PdfHighlightRect
