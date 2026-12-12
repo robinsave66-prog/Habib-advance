@@ -6,6 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
+import java.util.Base64
 
 class EditorDraftStoreTest {
 
@@ -115,6 +116,86 @@ class EditorDraftStoreTest {
             EditorSourceRecoveryStore.clear(filesDir, firstUri)
             assertNull(EditorSourceRecoveryStore.load(filesDir, firstUri))
             assertEquals(secondPdf.canonicalFile, EditorSourceRecoveryStore.load(filesDir, secondUri))
+        } finally {
+            filesDir.deleteRecursively()
+        }
+    }
+
+
+    @Test
+    fun legacySingleDraftMigratesOnlyForMatchingDocument() {
+        val filesDir = Files.createTempDirectory("editor-draft-migration").toFile()
+        try {
+            val uri = "content://provider/document/legacy"
+            val legacy = File(filesDir, "editor_draft_v1.txt")
+            legacy.writeText(EditorDraftStore.serialize(uri, elements))
+            val current = EditorDraftStore.draftFile(filesDir, uri)
+
+            assertEquals(elements, EditorDraftStore.load(current, uri))
+            assertEquals(true, current.isFile)
+            assertEquals(false, legacy.exists())
+        } finally {
+            filesDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun legacyDraftForAnotherDocumentIsPreserved() {
+        val filesDir = Files.createTempDirectory("editor-draft-migration-mismatch").toFile()
+        try {
+            val legacy = File(filesDir, "editor_draft_v1.txt")
+            legacy.writeText(EditorDraftStore.serialize("content://provider/document/other", elements))
+            val requestedUri = "content://provider/document/requested"
+            val current = EditorDraftStore.draftFile(filesDir, requestedUri)
+
+            assertNull(EditorDraftStore.load(current, requestedUri))
+            assertEquals(true, legacy.isFile)
+        } finally {
+            filesDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun legacySourceRecoveryManifestMigratesForMatchingDocument() {
+        val filesDir = Files.createTempDirectory("editor-recovery-migration").toFile()
+        try {
+            val documentsDir = File(filesDir, "documents").apply { mkdirs() }
+            val workingPdf = File(documentsDir, "legacy-edited.pdf").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val uri = "content://provider/document/legacy"
+            fun enc(value: String) = Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(value.toByteArray(Charsets.UTF_8))
+            val legacy = File(filesDir, "editor_source_recovery_v1.txt")
+            legacy.writeText(listOf(
+                "HABIB_EDITOR_SOURCE_RECOVERY\t1",
+                enc(uri),
+                enc(workingPdf.name)
+            ).joinToString("\n", postfix = "\n"))
+
+            assertEquals(workingPdf.canonicalFile, EditorSourceRecoveryStore.load(filesDir, uri))
+            assertEquals(true, EditorSourceRecoveryStore.manifestFile(filesDir, uri).isFile)
+            assertEquals(false, legacy.exists())
+        } finally {
+            filesDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun legacySourceRecoveryForAnotherDocumentIsPreserved() {
+        val filesDir = Files.createTempDirectory("editor-recovery-migration-mismatch").toFile()
+        try {
+            val documentsDir = File(filesDir, "documents").apply { mkdirs() }
+            val workingPdf = File(documentsDir, "legacy-edited.pdf").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            fun enc(value: String) = Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(value.toByteArray(Charsets.UTF_8))
+            val legacy = File(filesDir, "editor_source_recovery_v1.txt")
+            legacy.writeText(listOf(
+                "HABIB_EDITOR_SOURCE_RECOVERY\t1",
+                enc("content://provider/document/other"),
+                enc(workingPdf.name)
+            ).joinToString("\n", postfix = "\n"))
+
+            assertNull(EditorSourceRecoveryStore.load(filesDir, "content://provider/document/requested"))
+            assertEquals(true, legacy.isFile)
         } finally {
             filesDir.deleteRecursively()
         }
