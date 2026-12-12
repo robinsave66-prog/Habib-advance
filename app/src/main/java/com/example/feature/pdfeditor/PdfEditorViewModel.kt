@@ -1445,6 +1445,7 @@ class PdfEditorViewModel(
                 openedDocumentUri?.let { EditorSourceRecoveryStore.clear(context.filesDir, it.toString()) }
                 sourceReplacedByEdit = false
                 lastExportedElements = _elements.value
+                baselineHighlights = _highlights.value
                 lastExportedHighlightIds =
                     _highlights.value.values.flatten().map { it.id }.toSet()
                 _status.value = EditorUiStatus.ExportSuccess(exportedFile)
