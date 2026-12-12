@@ -79,6 +79,48 @@ class EditorDraftStoreTest {
     }
 
     @Test
+    fun draftsForDifferentDocumentsUseSeparateFiles() {
+        val filesDir = Files.createTempDirectory("editor-drafts-per-document").toFile()
+        try {
+            val firstUri = "content://provider/document/first"
+            val secondUri = "content://provider/document/second"
+            val firstFile = EditorDraftStore.draftFile(filesDir, firstUri)
+            val secondFile = EditorDraftStore.draftFile(filesDir, secondUri)
+
+            assertEquals(false, firstFile == secondFile)
+            assertEquals(true, EditorDraftStore.save(firstFile, firstUri, elements))
+            assertEquals(true, EditorDraftStore.save(secondFile, secondUri, emptyMap()))
+            assertEquals(elements, EditorDraftStore.load(firstFile, firstUri))
+            assertEquals(emptyMap<Int, List<com.example.engine.editor.EditorElement>>(),
+                EditorDraftStore.load(secondFile, secondUri))
+        } finally {
+            filesDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun sourceRecoveryRecordsForDifferentDocumentsCoexist() {
+        val filesDir = Files.createTempDirectory("editor-recovery-per-document").toFile()
+        try {
+            val documentsDir = File(filesDir, "documents").apply { mkdirs() }
+            val firstPdf = File(documentsDir, "first.pdf").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val secondPdf = File(documentsDir, "second.pdf").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+            val firstUri = "content://provider/document/first"
+            val secondUri = "content://provider/document/second"
+
+            assertEquals(true, EditorSourceRecoveryStore.save(filesDir, firstUri, firstPdf))
+            assertEquals(true, EditorSourceRecoveryStore.save(filesDir, secondUri, secondPdf))
+            assertEquals(firstPdf.canonicalFile, EditorSourceRecoveryStore.load(filesDir, firstUri))
+            assertEquals(secondPdf.canonicalFile, EditorSourceRecoveryStore.load(filesDir, secondUri))
+            EditorSourceRecoveryStore.clear(filesDir, firstUri)
+            assertNull(EditorSourceRecoveryStore.load(filesDir, firstUri))
+            assertEquals(secondPdf.canonicalFile, EditorSourceRecoveryStore.load(filesDir, secondUri))
+        } finally {
+            filesDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun sourceRecoveryRejectsFilesOutsideDocumentsDirectory() {
         val filesDir = Files.createTempDirectory("editor-recovery-path").toFile()
         try {
