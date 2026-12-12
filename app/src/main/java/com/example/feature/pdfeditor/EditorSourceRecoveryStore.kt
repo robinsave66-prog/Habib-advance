@@ -3,6 +3,7 @@ package com.example.feature.pdfeditor
 import com.example.core.state.DraftFiles
 import java.io.File
 import java.util.Base64
+import java.security.MessageDigest
 
 /**
  * Maps the URI originally opened by the user to the latest app-private PDF
@@ -12,11 +13,18 @@ import java.util.Base64
  */
 object EditorSourceRecoveryStore {
 
-    const val RECOVERY_FILE_NAME = "editor_source_recovery_v1.txt"
+    private const val RECOVERY_FILE_PREFIX = "editor_source_recovery_v1_"
     private const val HEADER = "HABIB_EDITOR_SOURCE_RECOVERY"
     private const val VERSION = 1
 
-    fun manifestFile(filesDir: File): File = File(filesDir, RECOVERY_FILE_NAME)
+    /** Recovery manifests are isolated by original document URI. */
+    fun manifestFile(filesDir: File, originalDocumentUri: String): File =
+        File(filesDir, RECOVERY_FILE_PREFIX + documentKey(originalDocumentUri) + ".txt")
+
+    private fun documentKey(documentUri: String): String =
+        MessageDigest.getInstance("SHA-256")
+            .digest(documentUri.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
 
     fun save(filesDir: File, originalDocumentUri: String, workingPdf: File): Boolean {
         val documentsDir = File(filesDir, "documents").canonicalFile
@@ -30,12 +38,12 @@ object EditorSourceRecoveryStore {
             encode(originalDocumentUri),
             encode(candidate.name)
         ).joinToString("\n", postfix = "\n")
-        return DraftFiles.writeAtomically(manifestFile(filesDir), payload)
+        return DraftFiles.writeAtomically(manifestFile(filesDir, originalDocumentUri), payload)
     }
 
     /** Returns only a validated PDF directly inside files/documents. */
     fun load(filesDir: File, originalDocumentUri: String): File? {
-        val manifest = manifestFile(filesDir)
+        val manifest = manifestFile(filesDir, originalDocumentUri)
         val text = DraftFiles.read(manifest) ?: return null
         val parsed = runCatching {
             val lines = text.lineSequence().filter { it.isNotEmpty() }.toList()
@@ -62,7 +70,8 @@ object EditorSourceRecoveryStore {
         }
     }
 
-    fun clear(filesDir: File) = DraftFiles.clear(manifestFile(filesDir))
+    fun clear(filesDir: File, originalDocumentUri: String) =
+        DraftFiles.clear(manifestFile(filesDir, originalDocumentUri))
 
     private fun encode(value: String): String =
         Base64.getUrlEncoder().withoutPadding()
