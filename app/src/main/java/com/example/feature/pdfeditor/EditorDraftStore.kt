@@ -5,6 +5,7 @@ import com.example.engine.editor.EditorElement
 import com.example.engine.editor.EditorElementCodec
 import java.io.File
 import java.util.Base64
+import java.security.MessageDigest
 
 /**
  * Autosaved overlay-element draft for the PDF editor, keyed to the source
@@ -17,12 +18,19 @@ import java.util.Base64
  */
 object EditorDraftStore {
 
-    const val DRAFT_FILE_NAME = "editor_draft_v1.txt"
+    private const val DRAFT_FILE_PREFIX = "editor_draft_v1_"
     private const val HEADER = "HABIB_EDITOR_DRAFT"
     private const val VERSION = 1
     private const val MAX_ELEMENTS = 10_000
 
-    fun draftFile(filesDir: File): File = File(filesDir, DRAFT_FILE_NAME)
+    /** One durable draft per source URI, so opening another PDF cannot overwrite it. */
+    fun draftFile(filesDir: File, documentUri: String): File =
+        File(filesDir, DRAFT_FILE_PREFIX + documentKey(documentUri) + ".txt")
+
+    private fun documentKey(documentUri: String): String =
+        MessageDigest.getInstance("SHA-256")
+            .digest(documentUri.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
 
     fun save(file: File, documentUri: String, elementsByPage: Map<Int, List<EditorElement>>): Boolean =
         DraftFiles.writeAtomically(file, serialize(documentUri, elementsByPage))
