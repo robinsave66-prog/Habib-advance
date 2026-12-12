@@ -194,7 +194,7 @@ class PdfEditorViewModel(
         viewModelScope.launch {
             _elements.collectLatest { elements ->
                 val uri = openedDocumentUri
-                if (uri == null || sourceReplacedByEdit || draftSuppressed ||
+                if (uri == null || draftSuppressed ||
                     documentLoading || elements == lastExportedElements
                 ) {
                     return@collectLatest
@@ -233,6 +233,7 @@ class PdfEditorViewModel(
     fun discardUnsavedChanges() {
         draftSuppressed = true
         EditorDraftStore.clear(draftFile)
+        EditorSourceRecoveryStore.clear(context.filesDir)
         _elements.value = emptyMap()
         _highlights.value = baselineHighlights
         undoStack.clear()
@@ -242,9 +243,13 @@ class PdfEditorViewModel(
         lastExportedHighlightIds = null
     }
 
-    private fun onSourceReplacedByEdit() {
+    private fun onSourceReplacedByEdit(workingPdf: File) {
+        val originalUri = openedDocumentUri
+            ?: throw IllegalStateException("The original PDF reference is missing; recovery cannot be saved.")
+        check(EditorSourceRecoveryStore.save(context.filesDir, originalUri.toString(), workingPdf)) {
+            "The edited PDF is open, but its recovery record could not be saved. Export the PDF before leaving."
+        }
         sourceReplacedByEdit = true
-        EditorDraftStore.clear(draftFile)
     }
 
     // Incremented on every loadDocument() so async work started for a
@@ -308,7 +313,15 @@ class PdfEditorViewModel(
         _status.value = EditorUiStatus.Loading("Loading PDF for editing...")
 
         viewModelScope.launch {
-            val result = renderer.openDocument(uri)
+            val recoveredFile = withContext(Dispatchers.IO) {
+                EditorSourceRecoveryStore.load(context.filesDir, uri.toString())
+            }
+            val activeUri = recoveredFile?.let {
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", it)
+            } ?: uri
+            sourceDocUri = activeUri
+            sourceReplacedByEdit = recoveredFile != null
+            val result = renderer.openDocument(activeUri)
             // A newer loadDocument() superseded this one while opening.
             if (generation != documentGeneration) return@launch
             when (result) {
@@ -330,7 +343,7 @@ class PdfEditorViewModel(
                     // document was still opening must not seed the word
                     // cache for the newly loaded document.
                     _detectedWords.value = emptyMap()
-                    val highlightsLoaded = loadHighlights(uri)
+                    val highlightsLoaded = loadHighlights(activeUri)
                     undoStack.clear()
                     redoStack.clear()
                     if (!highlightsLoaded) {
@@ -642,7 +655,7 @@ class PdfEditorViewModel(
                 when (val loaded = renderer.openDocument(deletedUri)) {
                     is PdfLoadResult.Success -> {
                         sourceDocUri = deletedUri
-                        onSourceReplacedByEdit()
+                        onSourceReplacedByEdit(deletedFile)
                         _elements.value = emptyMap()
                         val highlightsLoaded = loadHighlights(deletedUri)
                         _detectedWords.value = emptyMap()
@@ -864,7 +877,7 @@ class PdfEditorViewModel(
                 when (val loaded = renderer.openDocument(editedUri)) {
                     is PdfLoadResult.Success -> {
                         sourceDocUri = editedUri
-                        onSourceReplacedByEdit()
+                        onSourceReplacedByEdit(editedFile)
                         // The source file changed; editor highlights are now the
                         // baseline so a later export does not delete highlights
                         // from the new source based on the old file's baseline.
@@ -1190,7 +1203,7 @@ class PdfEditorViewModel(
                 when (val loaded = renderer.openDocument(outputUri)) {
                     is PdfLoadResult.Success -> {
                         sourceDocUri = outputUri
-                        onSourceReplacedByEdit()
+                        onSourceReplacedByEdit(output)
                         // Keep editor overlays and remap their page indexes when page structure changes.
                         _elements.value = remapElements(_elements.value)
                             .filterKeys { it in 0 until loaded.documentInfo.pageCount }
@@ -1392,6 +1405,7 @@ class PdfEditorViewModel(
                     removedHighlightsByPage = removedHighlights()
                 )
                 EditorDraftStore.clear(draftFile)
+                EditorSourceRecoveryStore.clear(context.filesDir)
                 sourceReplacedByEdit = false
                 lastExportedElements = _elements.value
                 lastExportedHighlightIds =
