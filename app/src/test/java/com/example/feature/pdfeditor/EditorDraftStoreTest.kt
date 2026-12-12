@@ -93,6 +93,67 @@ class EditorDraftStoreTest {
         assertEquals(true, restored?.hasHighlightState)
     }
 
+
+    @Test
+    fun restoredUnchangedHighlightsReuseCurrentBaselineIds() {
+        val restored = mapOf(
+            1 to listOf(
+                PdfTextHighlight(
+                    id = "saved-old-id",
+                    pageIndex = 1,
+                    bounds = listOf(PdfHighlightRect(1f, 2f, 30f, 12f)),
+                    color = 0xFFFFFF00,
+                    opacity = 0.38f
+                )
+            )
+        )
+        val baseline = mapOf(
+            1 to listOf(
+                PdfTextHighlight(
+                    id = "fresh-pdf-id",
+                    pageIndex = 1,
+                    bounds = listOf(PdfHighlightRect(1f, 2f, 30f, 12f)),
+                    color = 0xFFFFFF00,
+                    opacity = 0.38f
+                )
+            )
+        )
+
+        val reconciled = EditorDraftStore.reconcileHighlightsWithBaseline(restored, baseline)
+
+        assertEquals("fresh-pdf-id", reconciled.getValue(1).single().id)
+    }
+
+    @Test
+    fun restoredEditedHighlightDoesNotMatchOriginalBaseline() {
+        val restored = mapOf(
+            1 to listOf(
+                PdfTextHighlight(
+                    id = "saved-edited-id",
+                    pageIndex = 1,
+                    bounds = listOf(PdfHighlightRect(1f, 2f, 30f, 12f)),
+                    color = 0xFF00FF00,
+                    opacity = 0.5f
+                )
+            )
+        )
+        val baseline = mapOf(
+            1 to listOf(
+                PdfTextHighlight(
+                    id = "fresh-pdf-id",
+                    pageIndex = 1,
+                    bounds = listOf(PdfHighlightRect(1f, 2f, 30f, 12f)),
+                    color = 0xFFFFFF00,
+                    opacity = 0.38f
+                )
+            )
+        )
+
+        val reconciled = EditorDraftStore.reconcileHighlightsWithBaseline(restored, baseline)
+
+        assertEquals("saved-edited-id", reconciled.getValue(1).single().id)
+    }
+
     @Test
     fun draftForDifferentDocumentIsIgnored() {
         val text = EditorDraftStore.serialize("content://a/1", elements)
