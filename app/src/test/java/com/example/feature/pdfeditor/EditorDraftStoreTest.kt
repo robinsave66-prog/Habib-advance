@@ -70,10 +70,10 @@ class EditorDraftStoreTest {
         val encodedUri = Base64.getUrlEncoder().withoutPadding()
             .encodeToString(uri.toByteArray(Charsets.UTF_8))
         val legacyText = listOf(
-            "HABIB_EDITOR_DRAFT\\t1",
+            "HABIB_EDITOR_DRAFT\t1",
             encodedUri,
             com.example.engine.editor.EditorElementCodec.serializeElement(0, elements.getValue(0).first())
-        ).joinToString("\\n", postfix = "\\n")
+        ).joinToString("\n", postfix = "\n")
 
         val restored = EditorDraftStore.deserializeSnapshot(legacyText, uri)
 
