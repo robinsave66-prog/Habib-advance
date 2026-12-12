@@ -185,7 +185,7 @@ class PdfEditorViewModel(
     private var lastExportedElements: Map<Int, List<EditorElement>>? = null
     private var lastExportedHighlightIds: Set<String>? = null
     private val draftFile: File
-        get() = EditorDraftStore.draftFile(context.filesDir)
+        get() = EditorDraftStore.draftFile(context.filesDir, requireNotNull(openedDocumentUri).toString())
 
     init {
         // Autosave overlay elements (debounced) so process death does not
@@ -255,7 +255,7 @@ class PdfEditorViewModel(
     fun discardUnsavedChanges() {
         draftSuppressed = true
         EditorDraftStore.clear(draftFile)
-        EditorSourceRecoveryStore.clear(context.filesDir)
+        openedDocumentUri?.let { EditorSourceRecoveryStore.clear(context.filesDir, it.toString()) }
         _elements.value = emptyMap()
         _highlights.value = baselineHighlights
         undoStack.clear()
