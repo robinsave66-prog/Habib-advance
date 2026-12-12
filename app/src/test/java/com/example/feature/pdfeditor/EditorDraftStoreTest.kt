@@ -1,6 +1,8 @@
 package com.example.feature.pdfeditor
 
 import com.example.engine.editor.TextElement
+import com.example.engine.editor.PdfHighlightRect
+import com.example.engine.editor.PdfTextHighlight
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -32,6 +34,63 @@ class EditorDraftStoreTest {
             EditorDraftStore.serialize(uri, elements), uri
         )
         assertEquals(elements, restored)
+    }
+
+
+    @Test
+    fun highlightChangesRoundTripWithOverlayDraft() {
+        val uri = "content://provider/document/highlights"
+        val highlights = mapOf(
+            2 to listOf(
+                PdfTextHighlight(
+                    id = "highlight-1",
+                    pageIndex = 2,
+                    bounds = listOf(
+                        PdfHighlightRect(10f, 20f, 80f, 35f),
+                        PdfHighlightRect(12f, 38f, 90f, 52f)
+                    ),
+                    color = 0xFF33AA77,
+                    opacity = 0.42f
+                )
+            )
+        )
+
+        val restored = EditorDraftStore.deserializeSnapshot(
+            EditorDraftStore.serialize(uri, elements, highlights), uri
+        )
+
+        assertEquals(elements, restored?.elementsByPage)
+        assertEquals(highlights, restored?.highlightsByPage)
+        assertEquals(true, restored?.hasHighlightState)
+    }
+
+    @Test
+    fun versionOneDraftRemainsReadableWithoutOverwritingSourceHighlights() {
+        val uri = "content://provider/document/version-one"
+        val encodedUri = Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(uri.toByteArray(Charsets.UTF_8))
+        val legacyText = listOf(
+            "HABIB_EDITOR_DRAFT\\t1",
+            encodedUri,
+            com.example.engine.editor.EditorElementCodec.serializeElement(0, elements.getValue(0).first())
+        ).joinToString("\\n", postfix = "\\n")
+
+        val restored = EditorDraftStore.deserializeSnapshot(legacyText, uri)
+
+        assertEquals(mapOf(0 to listOf(elements.getValue(0).first())), restored?.elementsByPage)
+        assertEquals(emptyMap<Int, List<PdfTextHighlight>>(), restored?.highlightsByPage)
+        assertEquals(false, restored?.hasHighlightState)
+    }
+
+    @Test
+    fun emptyHighlightSnapshotIsPreservedAsAnIntentionalRemoval() {
+        val uri = "content://provider/document/removed-highlights"
+        val restored = EditorDraftStore.deserializeSnapshot(
+            EditorDraftStore.serialize(uri, elements, emptyMap()), uri
+        )
+
+        assertEquals(emptyMap<Int, List<PdfTextHighlight>>(), restored?.highlightsByPage)
+        assertEquals(true, restored?.hasHighlightState)
     }
 
     @Test
