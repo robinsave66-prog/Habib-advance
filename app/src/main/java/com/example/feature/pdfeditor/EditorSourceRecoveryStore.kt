@@ -14,6 +14,7 @@ import java.security.MessageDigest
 object EditorSourceRecoveryStore {
 
     private const val RECOVERY_FILE_PREFIX = "editor_source_recovery_v1_"
+    private const val LEGACY_RECOVERY_FILE_NAME = "editor_source_recovery_v1.txt"
     private const val HEADER = "HABIB_EDITOR_SOURCE_RECOVERY"
     private const val VERSION = 1
 
@@ -44,7 +45,25 @@ object EditorSourceRecoveryStore {
     /** Returns only a validated PDF directly inside files/documents. */
     fun load(filesDir: File, originalDocumentUri: String): File? {
         val manifest = manifestFile(filesDir, originalDocumentUri)
-        val text = DraftFiles.read(manifest) ?: return null
+        val currentText = DraftFiles.read(manifest)
+        if (currentText != null) return loadManifestText(filesDir, originalDocumentUri, manifest, currentText)
+
+        // Migrate the old global manifest only when it names this exact URI.
+        // Keep it until the per-document manifest has been safely written.
+        val legacy = File(filesDir, LEGACY_RECOVERY_FILE_NAME)
+        val legacyText = DraftFiles.read(legacy) ?: return null
+        val recovered = loadManifestText(filesDir, originalDocumentUri, legacy, legacyText)
+            ?: return null
+        if (save(filesDir, originalDocumentUri, recovered)) DraftFiles.clear(legacy)
+        return recovered
+    }
+
+    private fun loadManifestText(
+        filesDir: File,
+        originalDocumentUri: String,
+        manifest: File,
+        text: String
+    ): File? {
         val parsed = runCatching {
             val lines = text.lineSequence().filter { it.isNotEmpty() }.toList()
             require(lines.size == 3)
@@ -52,10 +71,9 @@ object EditorSourceRecoveryStore {
             require(header.size == 2 && header[0] == HEADER && header[1].toInt() == VERSION)
             decode(lines[1]) to decode(lines[2])
         }.getOrElse {
-            DraftFiles.clear(manifest)
+            if (manifest.name != LEGACY_RECOVERY_FILE_NAME) DraftFiles.clear(manifest)
             return null
         }
-        // Opening another PDF must not erase the recovery record for this one.
         if (parsed.first != originalDocumentUri) return null
         return runCatching {
             val name = parsed.second
@@ -65,7 +83,7 @@ object EditorSourceRecoveryStore {
             require(candidate.parentFile == documentsDir && candidate.isFile && candidate.length() > 0L)
             candidate
         }.getOrElse {
-            DraftFiles.clear(manifest)
+            if (manifest.name != LEGACY_RECOVERY_FILE_NAME) DraftFiles.clear(manifest)
             null
         }
     }
