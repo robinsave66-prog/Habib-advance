@@ -201,9 +201,9 @@ class PdfEditorViewModel(
                 delay(350)
                 withContext(Dispatchers.IO) {
                     if (elements.values.all { it.isEmpty() }) {
-                        EditorDraftStore.clear(draftFile)
+                        EditorDraftStore.clear(EditorDraftStore.draftFile(context.filesDir, uri.toString()))
                     } else {
-                        EditorDraftStore.save(draftFile, uri.toString(), elements)
+                        EditorDraftStore.save(EditorDraftStore.draftFile(context.filesDir, uri.toString()), uri.toString(), elements)
                     }
                 }
             }
@@ -246,7 +246,7 @@ class PdfEditorViewModel(
                 EditorDraftStore.clear(draftFile)
                 true
             } else {
-                EditorDraftStore.save(draftFile, uri.toString(), snapshot)
+                EditorDraftStore.save(EditorDraftStore.draftFile(context.filesDir, uri.toString()), uri.toString(), snapshot)
             }
         }
     }
