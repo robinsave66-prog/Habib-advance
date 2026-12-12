@@ -1427,7 +1427,7 @@ class PdfEditorViewModel(
                     removedHighlightsByPage = removedHighlights()
                 )
                 EditorDraftStore.clear(draftFile)
-                EditorSourceRecoveryStore.clear(context.filesDir)
+                openedDocumentUri?.let { EditorSourceRecoveryStore.clear(context.filesDir, it.toString()) }
                 sourceReplacedByEdit = false
                 lastExportedElements = _elements.value
                 lastExportedHighlightIds =
