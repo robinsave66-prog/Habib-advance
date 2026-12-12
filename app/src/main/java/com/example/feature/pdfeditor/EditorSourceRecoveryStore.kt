@@ -40,7 +40,7 @@ object EditorSourceRecoveryStore {
         val parsed = runCatching {
             val lines = text.lineSequence().filter { it.isNotEmpty() }.toList()
             require(lines.size == 3)
-            val header = lines[0].split('\\t')
+            val header = lines[0].split('\t')
             require(header.size == 2 && header[0] == HEADER && header[1].toInt() == VERSION)
             decode(lines[1]) to decode(lines[2])
         }.getOrElse {
