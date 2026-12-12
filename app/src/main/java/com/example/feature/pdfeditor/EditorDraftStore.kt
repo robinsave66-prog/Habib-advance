@@ -12,7 +12,9 @@ import java.util.Base64
 /** Complete unsaved PDF-editor state, including overlays and text highlights. */
 data class EditorDraftSnapshot(
     val elementsByPage: Map<Int, List<EditorElement>>,
-    val highlightsByPage: Map<Int, List<PdfTextHighlight>>
+    val highlightsByPage: Map<Int, List<PdfTextHighlight>>,
+    /** False for version-1 drafts, which predate highlight persistence. */
+    val hasHighlightState: Boolean
 )
 
 object EditorDraftStore {
@@ -158,7 +160,7 @@ object EditorDraftStore {
                     }
                 }
             }
-            EditorDraftSnapshot(elements, highlights)
+            EditorDraftSnapshot(elements, highlights, version >= VERSION)
         }.getOrNull()
 
     private fun enc(value: String): String =
