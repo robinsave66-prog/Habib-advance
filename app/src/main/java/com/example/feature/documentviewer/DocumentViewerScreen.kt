@@ -2011,6 +2011,32 @@ private fun extractDocxText(xmlFragment: String): String {
     return Html.fromHtml(text, Html.FROM_HTML_MODE_LEGACY).toString().trim()
 }
 
+/**
+ * Resolves an Open Packaging Convention relationship target within the package.
+ * A parent segment may remove a directory, but may never walk above package root.
+ */
+private fun normalizeOfficeRelationshipTarget(baseDirectory: String, target: String): String {
+    val resolved = when {
+        target.startsWith("/") -> target.removePrefix("/")
+        target.startsWith("$baseDirectory/") -> target
+        else -> "$baseDirectory/$target"
+    }
+    val parts = mutableListOf<String>()
+    for (segment in resolved.split('/')) {
+        when (segment) {
+            "", "." -> Unit
+            ".." -> {
+                require(parts.isNotEmpty()) {
+                    "Office relationship target escapes the package root."
+                }
+                parts.removeAt(parts.lastIndex)
+            }
+            else -> parts.add(segment)
+        }
+    }
+    return parts.joinToString("/")
+}
+
 internal fun parseXlsxDocument(context: Context, uri: Uri, title: String, size: Long): ParsedDocumentContent {
     val sharedStrings = mutableListOf<String>()
     var workbookXml = ""
@@ -2095,20 +2121,10 @@ internal fun parseXlsxDocument(context: Context, uri: Uri, title: String, size: 
         // Relationship targets are only ever used as map keys, never as file
         // paths, but normalise traversal away so a crafted target cannot
         // alias a different part.
-        val resolved = when {
-            target.startsWith("/") -> target.removePrefix("/")
-            target.startsWith("xl/") -> target
-            else -> "xl/$target"
+        if (attribute(attrs, "TargetMode").equals("External", ignoreCase = true)) {
+            return@forEach
         }
-        val normalized = resolved.split('/').fold(mutableListOf<String>()) { parts, segment ->
-            when (segment) {
-                "", "." -> Unit
-                ".." -> if (parts.isNotEmpty()) parts.removeAt(parts.lastIndex)
-                else -> parts.add(segment)
-            }
-            parts
-        }.joinToString("/")
-        relationshipTargets[id] = normalized
+        relationshipTargets[id] = normalizeOfficeRelationshipTarget("xl", target)
     }
 
     val orderedSheets = mutableListOf<Pair<String, String>>()
@@ -2258,20 +2274,10 @@ internal fun parsePptxDocument(context: Context, uri: Uri, title: String, size: 
         val attrs = match.groupValues[1]
         val id = attribute(attrs, "Id") ?: return@forEach
         val target = attribute(attrs, "Target") ?: return@forEach
-        val resolved = when {
-            target.startsWith("/") -> target.removePrefix("/")
-            target.startsWith("ppt/") -> target
-            else -> "ppt/$target"
+        if (attribute(attrs, "TargetMode").equals("External", ignoreCase = true)) {
+            return@forEach
         }
-        relationshipTargets[id] = resolved.split('/')
-            .fold(mutableListOf<String>()) { parts, segment ->
-                when (segment) {
-                    "", "." -> Unit
-                    ".." -> if (parts.isNotEmpty()) parts.removeAt(parts.lastIndex)
-                    else -> parts.add(segment)
-                }
-                parts
-            }.joinToString("/")
+        relationshipTargets[id] = normalizeOfficeRelationshipTarget("ppt", target)
     }
 
     val orderedSlidePaths = Regex("<(?:p:)?sldId\\b([^>]*)/?>")

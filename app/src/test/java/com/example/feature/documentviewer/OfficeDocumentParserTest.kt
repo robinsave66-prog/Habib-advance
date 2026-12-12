@@ -123,6 +123,38 @@ class OfficeDocumentParserTest {
 
 
     @Test
+    fun xlsxRelationshipCannotWalkAbovePackageRootAndBackIntoIt() {
+        val entries = mapOf(
+            "xl/workbook.xml" to """<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>""",
+            "xl/_rels/workbook.xml.rels" to """<Relationships><Relationship Id="rId1" Target="../../../xl/worksheets/sheet1.xml"/></Relationships>""",
+            "xl/worksheets/sheet1.xml" to """<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Must not load</t></is></c></row></sheetData></worksheet>"""
+        )
+        val file = zipFile("xlsx-relationship-root-escape.xlsx", entries)
+        try {
+            parseXlsxDocument(context, Uri.fromFile(file), file.name, file.length())
+            fail("A relationship that walks above package root must be rejected")
+        } catch (expected: IllegalArgumentException) {
+            assertTrue(expected.message.orEmpty().contains("package root"))
+        }
+    }
+
+    @Test
+    fun pptxRelationshipCannotWalkAbovePackageRootAndBackIntoIt() {
+        val entries = mapOf(
+            "ppt/presentation.xml" to """<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="1" r:id="rId1"/></p:sldIdLst></p:presentation>""",
+            "ppt/_rels/presentation.xml.rels" to """<Relationships><Relationship Id="rId1" Target="../../../ppt/slides/slide1.xml"/></Relationships>""",
+            "ppt/slides/slide1.xml" to """<p:sld><a:p><a:r><a:t>Must not load</a:t></a:r></a:p></p:sld>"""
+        )
+        val file = zipFile("pptx-relationship-root-escape.pptx", entries)
+        try {
+            parsePptxDocument(context, Uri.fromFile(file), file.name, file.length())
+            fail("A relationship that walks above package root must be rejected")
+        } catch (expected: IllegalArgumentException) {
+            assertTrue(expected.message.orEmpty().contains("package root"))
+        }
+    }
+
+    @Test
     fun xlsxSparseFarCellDoesNotPadToExcelLimits() {
         val entries = mapOf(
             "xl/workbook.xml" to """
