@@ -11,10 +11,9 @@ import java.util.Base64
  * document URI. Restored when the same document is reopened (including
  * after process death); cleared on export or explicit discard.
  *
- * Only overlay elements are stored. Edits that replace the source file
- * (page operations, native text edit, redaction) invalidate the draft:
- * their page structure no longer matches the original document, so the
- * ViewModel clears it instead of restoring elements onto wrong pages.
+ * Only overlay elements are stored here. When an operation replaces the
+ * source PDF, EditorSourceRecoveryStore first restores that matching working
+ * PDF; this overlay draft is then applied to the recovered page structure.
  */
 object EditorDraftStore {
 
