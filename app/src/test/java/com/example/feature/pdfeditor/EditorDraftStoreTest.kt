@@ -3,6 +3,7 @@ package com.example.feature.pdfeditor
 import com.example.engine.editor.EditorElementCodec
 import com.example.engine.editor.TextElement
 import com.example.engine.editor.SignatureElement
+import com.example.engine.editor.ImageElement
 import com.example.engine.editor.PdfHighlightRect
 import com.example.engine.editor.PdfTextHighlight
 import org.junit.Assert.assertEquals
@@ -59,6 +60,32 @@ class EditorDraftStoreTest {
         val restored = EditorElementCodec.deserializeElement(encoded)
 
         assertEquals(signature, restored)
+    }
+
+    @Test
+    fun imageElementDraftRoundTripPreservesUriGeometryAndAspectRatio() {
+        val uri = "content://provider/document/image-draft"
+        val image = ImageElement(
+            id = "image-overlay-1",
+            pageIndex = 4,
+            x = 18.5f,
+            y = 42.25f,
+            width = 210f,
+            height = 135f,
+            rotationDegrees = 17.5f,
+            zIndex = 6,
+            isLocked = true,
+            opacity = 0.72f,
+            imageUri = "content://media/picker/0/com.android.providers.media.photopicker/media/42?name=cover%20photo",
+            maintainAspectRatio = false
+        )
+
+        val restored = EditorDraftStore.deserializeSnapshot(
+            EditorDraftStore.serialize(uri, mapOf(4 to listOf(image))),
+            uri
+        )
+
+        assertEquals(mapOf(4 to listOf(image)), restored?.elementsByPage)
     }
 
     @Test
