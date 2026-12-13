@@ -144,6 +144,62 @@ class EditorDraftStoreTest {
     }
 
     @Test
+    fun textElementDraftRoundTripPreservesFormattingAndUnicodeContent() {
+        val uri = "content://provider/document/formatted-text"
+        val text = TextElement(
+            id = "formatted-text-overlay",
+            pageIndex = 6,
+            x = 15.25f,
+            y = 28.5f,
+            width = 245f,
+            height = 82f,
+            rotationDegrees = 12.5f,
+            zIndex = 9,
+            isLocked = true,
+            opacity = 0.83f,
+            text = "বাংলা\tEnglish\nالعربية — 😀",
+            fontSizePt = 18.75f,
+            fontName = "Noto Sans Bengali",
+            isBold = true,
+            isItalic = true,
+            isUnderline = true,
+            textColor = 0xFF123456,
+            backgroundColor = 0x80445566,
+            textAlign = "RIGHT"
+        )
+
+        val restored = EditorDraftStore.deserializeSnapshot(
+            EditorDraftStore.serialize(uri, mapOf(6 to listOf(text))),
+            uri
+        )
+
+        assertEquals(mapOf(6 to listOf(text)), restored?.elementsByPage)
+    }
+
+    @Test
+    fun textElementWithoutBackgroundRemainsTransparentAfterDraftRestore() {
+        val uri = "content://provider/document/transparent-text"
+        val text = TextElement(
+            id = "transparent-text-overlay",
+            pageIndex = 0,
+            x = 2f,
+            y = 4f,
+            width = 120f,
+            height = 32f,
+            text = "No background",
+            backgroundColor = null
+        )
+
+        val restored = EditorDraftStore.deserializeSnapshot(
+            EditorDraftStore.serialize(uri, mapOf(0 to listOf(text))),
+            uri
+        )
+
+        assertEquals(mapOf(0 to listOf(text)), restored?.elementsByPage)
+        assertNull((restored?.elementsByPage?.get(0)?.singleOrNull() as? TextElement)?.backgroundColor)
+    }
+
+    @Test
     fun legacySignatureRecordStillLoadsWithLegacyDefaults() {
         val encodedId = Base64.getUrlEncoder().withoutPadding()
             .encodeToString("legacy-signature".toByteArray(Charsets.UTF_8))
