@@ -1,6 +1,7 @@
 package com.example.feature.pdfeditor
 
 import android.content.ClipboardManager
+import android.content.Intent
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
@@ -233,15 +234,33 @@ fun PdfEditorScreen(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri != null) {
-            val imgElem = ImageElement(
-                pageIndex = currentPage,
-                x = 80f,
-                y = 120f,
-                width = 200f,
-                height = 200f,
-                imageUri = uri.toString()
-            )
-            viewModel.addElement(imgElem)
+            // Keep Photo Picker access across process death so image overlays
+            // restored from a Draft remain readable by Coil and PDF export.
+            val hasPersistedReadAccess = runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+                true
+            }.getOrDefault(false)
+
+            if (hasPersistedReadAccess) {
+                val imgElem = ImageElement(
+                    pageIndex = currentPage,
+                    x = 80f,
+                    y = 120f,
+                    width = 200f,
+                    height = 200f,
+                    imageUri = uri.toString()
+                )
+                viewModel.addElement(imgElem)
+            } else {
+                Toast.makeText(
+                    context,
+                    "Unable to keep access to this image. Please select it again.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
         }
     }
 
