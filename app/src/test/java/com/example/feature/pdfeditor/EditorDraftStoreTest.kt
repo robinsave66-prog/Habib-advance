@@ -4,6 +4,8 @@ import com.example.engine.editor.EditorElementCodec
 import com.example.engine.editor.TextElement
 import com.example.engine.editor.SignatureElement
 import com.example.engine.editor.ImageElement
+import com.example.engine.editor.ShapeElement
+import com.example.engine.editor.ShapeType
 import com.example.engine.editor.PdfHighlightRect
 import com.example.engine.editor.PdfTextHighlight
 import org.junit.Assert.assertEquals
@@ -86,6 +88,59 @@ class EditorDraftStoreTest {
         )
 
         assertEquals(mapOf(4 to listOf(image)), restored?.elementsByPage)
+    }
+
+    @Test
+    fun shapeElementDraftRoundTripPreservesStyleAndGeometry() {
+        val uri = "content://provider/document/shape-draft"
+        val shape = ShapeElement(
+            id = "shape-overlay-1",
+            pageIndex = 5,
+            x = 14.25f,
+            y = 29.5f,
+            width = 180f,
+            height = 96f,
+            rotationDegrees = 33f,
+            zIndex = 8,
+            isLocked = true,
+            opacity = 0.64f,
+            shapeType = ShapeType.ARROW,
+            strokeColor = 0xFF12AB34,
+            fillColor = 0x80445566,
+            strokeWidthPt = 4.75f
+        )
+
+        val restored = EditorDraftStore.deserializeSnapshot(
+            EditorDraftStore.serialize(uri, mapOf(5 to listOf(shape))),
+            uri
+        )
+
+        assertEquals(mapOf(5 to listOf(shape)), restored?.elementsByPage)
+    }
+
+    @Test
+    fun shapeWithoutFillColorRemainsUnfilledAfterDraftRestore() {
+        val uri = "content://provider/document/outline-shape"
+        val shape = ShapeElement(
+            id = "outline-only",
+            pageIndex = 1,
+            x = 3f,
+            y = 7f,
+            width = 44f,
+            height = 22f,
+            shapeType = ShapeType.RECTANGLE,
+            strokeColor = 0xFF0000FF,
+            fillColor = null,
+            strokeWidthPt = 1.5f
+        )
+
+        val restored = EditorDraftStore.deserializeSnapshot(
+            EditorDraftStore.serialize(uri, mapOf(1 to listOf(shape))),
+            uri
+        )
+
+        assertEquals(mapOf(1 to listOf(shape)), restored?.elementsByPage)
+        assertNull((restored?.elementsByPage?.get(1)?.singleOrNull() as? ShapeElement)?.fillColor)
     }
 
     @Test
