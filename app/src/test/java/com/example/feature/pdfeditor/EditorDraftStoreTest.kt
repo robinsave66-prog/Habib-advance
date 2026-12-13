@@ -144,6 +144,52 @@ class EditorDraftStoreTest {
     }
 
     @Test
+    fun mixedOverlayDraftRoundTripPreservesEveryElementTypeAndPage() {
+        val uri = "content://provider/document/mixed-overlays"
+        val text = TextElement(
+            id = "mixed-text", pageIndex = 0, x = 1f, y = 2f, width = 90f, height = 24f,
+            text = "বাংলা and English", fontSizePt = 16f, fontName = "Noto Sans",
+            isBold = true, textColor = 0xFF123456, textAlign = "CENTER"
+        )
+        val image = ImageElement(
+            id = "mixed-image", pageIndex = 1, x = 3f, y = 4f, width = 80f, height = 60f,
+            imageUri = "content://provider/image/mixed", maintainAspectRatio = true
+        )
+        val shape = ShapeElement(
+            id = "mixed-shape", pageIndex = 1, x = 5f, y = 6f, width = 70f, height = 40f,
+            shapeType = ShapeType.CIRCLE, strokeColor = 0xFFABCDEF,
+            fillColor = 0x80445566, strokeWidthPt = 3f
+        )
+        val signature = SignatureElement(
+            id = "mixed-signature", pageIndex = 2, x = 7f, y = 8f, width = 50f, height = 20f,
+            pathPoints = listOf(0f to 0f, 1f to 1f), pathPointsNormalized = true,
+            strokeStartIndices = listOf(0), inkColor = 0xFF0F3B66, inkWidthPt = 2f
+        )
+        val elementsByPage = mapOf(
+            0 to listOf(text),
+            1 to listOf(image, shape),
+            2 to listOf(signature)
+        )
+        val highlights = mapOf(
+            1 to listOf(
+                PdfTextHighlight(
+                    id = "mixed-highlight", pageIndex = 1,
+                    bounds = listOf(PdfHighlightRect(2f, 3f, 40f, 14f)),
+                    color = 0xFFFFFF00, opacity = 0.35f
+                )
+            )
+        )
+
+        val restored = EditorDraftStore.deserializeSnapshot(
+            EditorDraftStore.serialize(uri, elementsByPage, highlights), uri
+        )
+
+        assertEquals(elementsByPage, restored?.elementsByPage)
+        assertEquals(highlights, restored?.highlightsByPage)
+        assertEquals(true, restored?.hasHighlightState)
+    }
+
+    @Test
     fun textElementDraftRoundTripPreservesFormattingAndUnicodeContent() {
         val uri = "content://provider/document/formatted-text"
         val text = TextElement(
