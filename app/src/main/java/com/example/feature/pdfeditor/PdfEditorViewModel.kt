@@ -241,6 +241,7 @@ class PdfEditorViewModel(
      * recovery record for a source-replaced PDF is missing.
      */
     suspend fun saveDraftNow(): Boolean {
+        if (documentLoading) return false
         val uri = openedDocumentUri ?: return false
         if (sourceReplacedByEdit &&
             EditorSourceRecoveryStore.load(context.filesDir, uri.toString()) == null
@@ -257,6 +258,13 @@ class PdfEditorViewModel(
             } else {
                 EditorDraftStore.save(file, uri.toString(), snapshot, highlights)
             }
+        }
+    }
+
+    /** Flush a pending debounced draft when the editor leaves the foreground. */
+    fun flushDraftOnBackground() {
+        if (!documentLoading && hasUnsavedChanges()) {
+            viewModelScope.launch { saveDraftNow() }
         }
     }
 
