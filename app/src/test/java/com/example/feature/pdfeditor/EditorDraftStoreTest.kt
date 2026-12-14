@@ -586,4 +586,19 @@ class EditorDraftStoreTest {
         }
     }
 
+
+    @Test
+    fun atomicDraftWriteReplacesPreviousCompleteSnapshot() {
+        val filesDir = Files.createTempDirectory("draft-atomic-replace").toFile()
+        val file = File(filesDir, "editor-draft.txt")
+        try {
+            assertEquals(true, DraftFiles.writeAtomically(file, "previous-complete-draft"))
+            assertEquals(true, DraftFiles.writeAtomically(file, "new-complete-draft"))
+            assertEquals("new-complete-draft", DraftFiles.read(file))
+            assertEquals(listOf("editor-draft.txt"), filesDir.list()?.toList())
+        } finally {
+            filesDir.deleteRecursively()
+        }
+    }
+
 }
