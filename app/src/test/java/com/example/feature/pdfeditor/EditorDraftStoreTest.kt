@@ -8,12 +8,14 @@ import com.example.engine.editor.ShapeElement
 import com.example.engine.editor.ShapeType
 import com.example.engine.editor.PdfHighlightRect
 import com.example.engine.editor.PdfTextHighlight
+import com.example.core.state.DraftFiles
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
 import java.util.Base64
+import java.util.concurrent.Executors
 
 class EditorDraftStoreTest {
 
@@ -554,6 +556,32 @@ class EditorDraftStoreTest {
             assertEquals(false,
                 EditorSourceRecoveryStore.save(filesDir, "content://provider/document/original", outsidePdf))
         } finally {
+            filesDir.deleteRecursively()
+        }
+    }
+
+
+    @Test
+    fun concurrentDraftWritesKeepOneCompleteSnapshot() {
+        val filesDir = Files.createTempDirectory("draft-concurrent-writes").toFile()
+        val file = File(filesDir, "editor-draft.txt")
+        val payloads = (0 until 12).map { index ->
+            "complete-draft-$index\n" + "x".repeat(20_000 + index)
+        }
+        val executor = Executors.newFixedThreadPool(6)
+        try {
+            val tasks = payloads.map { payload ->
+                java.util.concurrent.Callable { DraftFiles.writeAtomically(file, payload) }
+            }
+            val results = executor.invokeAll(tasks).map { it.get() }
+
+            assertEquals(true, results.all { it })
+            assertEquals(true, payloads.contains(DraftFiles.read(file)))
+            assertEquals(emptyList<File>(), filesDir.listFiles()
+                ?.filter { it.name.endsWith(".tmp") || it.name.contains(".tmp") }
+                .orEmpty())
+        } finally {
+            executor.shutdownNow()
             filesDir.deleteRecursively()
         }
     }
