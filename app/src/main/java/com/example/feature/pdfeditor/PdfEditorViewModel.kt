@@ -195,18 +195,26 @@ class PdfEditorViewModel(
             combine(_elements, _highlights) { elements, highlights ->
                 elements to highlights
             }.collectLatest { (elements, highlights) ->
+                // Capture every document-specific input before the debounce. A
+                // later document switch must not change the baseline/dirty
+                // decision for this pending snapshot.
                 val uri = openedDocumentUri
-                if (uri == null || draftSuppressed || documentLoading) {
+                val suppressedAtEmission = draftSuppressed
+                val loadingAtEmission = documentLoading
+                val replacedAtEmission = sourceReplacedByEdit
+                val exportedAtEmission = lastExportedElements
+                val baselineAtEmission = baselineHighlights
+                if (uri == null || suppressedAtEmission || loadingAtEmission) {
                     return@collectLatest
                 }
                 delay(350)
-                val elementsChanged = if (lastExportedElements != null) {
-                    elements != lastExportedElements
+                val elementsChanged = if (exportedAtEmission != null) {
+                    elements != exportedAtEmission
                 } else {
                     elements.values.any { it.isNotEmpty() }
                 }
-                val draftIsDirty = sourceReplacedByEdit ||
-                    elementsChanged || highlights != baselineHighlights
+                val draftIsDirty = replacedAtEmission ||
+                    elementsChanged || highlights != baselineAtEmission
                 withContext(Dispatchers.IO) {
                     val file = EditorDraftStore.draftFile(context.filesDir, uri.toString())
                     if (!draftIsDirty) {
