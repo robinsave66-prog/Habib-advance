@@ -292,6 +292,24 @@ class EditorDraftStoreTest {
     }
 
     @Test
+    fun malformedHighlightGeometryAndOpacityAreRejected() {
+        val uri = "content://provider/document/malformed-highlight"
+        val highlight = PdfTextHighlight(
+            id = "valid-highlight",
+            pageIndex = 0,
+            bounds = listOf(PdfHighlightRect(1f, 2f, 30f, 12f)),
+            color = 0xFFFFFF00,
+            opacity = 0.4f
+        )
+        val valid = EditorDraftStore.serialize(uri, emptyMap(), mapOf(0 to listOf(highlight)))
+        val malformedGeometry = valid.replace("\t1.0\t2.0\t30.0\t12.0", "\tNaN\t2.0\t30.0\t12.0")
+        val malformedOpacity = valid.replace("\t0.4\t1\t", "\t1.5\t1\t")
+
+        assertNull(EditorDraftStore.deserializeSnapshot(malformedGeometry, uri))
+        assertNull(EditorDraftStore.deserializeSnapshot(malformedOpacity, uri))
+    }
+
+    @Test
     fun versionOneDraftRemainsReadableWithoutOverwritingSourceHighlights() {
         val uri = "content://provider/document/version-one"
         val encodedUri = Base64.getUrlEncoder().withoutPadding()
