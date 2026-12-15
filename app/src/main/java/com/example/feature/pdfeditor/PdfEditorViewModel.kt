@@ -139,8 +139,11 @@ class PdfEditorViewModel(
     }
 
     /** Loads highlights from [uri] into editor state and the export baseline. */
-    private suspend fun loadHighlights(uri: Uri): Boolean {
+    private suspend fun loadHighlights(uri: Uri, expectedGeneration: Int? = null): Boolean {
         val loaded = runCatching { highlightAnnotationEngine.readHighlights(uri) }.getOrNull()
+        // Reading annotations can suspend while another document is opened.
+        // Never let an older load publish its highlights into the new document.
+        if (expectedGeneration != null && expectedGeneration != documentGeneration) return false
         return if (loaded != null) {
             _highlights.value = loaded
             baselineHighlights = loaded
@@ -363,6 +366,9 @@ class PdfEditorViewModel(
             val recoveredFile = withContext(Dispatchers.IO) {
                 EditorSourceRecoveryStore.load(context.filesDir, uri.toString())
             }
+            // Recovery lookup may finish after a later document switch. Check
+            // before publishing any state belonging to this older request.
+            if (generation != documentGeneration) return@launch
             val activeUri = recoveredFile?.let {
                 FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", it)
             } ?: uri
@@ -392,7 +398,8 @@ class PdfEditorViewModel(
                     // Clear again: a render/extraction that ran while the
                     // document was still opening must not seed the word cache.
                     _detectedWords.value = emptyMap()
-                    val highlightsLoaded = loadHighlights(activeUri)
+                    val highlightsLoaded = loadHighlights(activeUri, generation)
+                    if (generation != documentGeneration) return@launch
                     if (restoredDraft?.hasHighlightState == true) {
                         _highlights.value = EditorDraftStore.reconcileHighlightsWithBaseline(
                             restoredDraft.highlightsByPage,
