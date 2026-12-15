@@ -601,4 +601,76 @@ class EditorDraftStoreTest {
         }
     }
 
+
+    @Test
+    fun documentDraftsAndSourceRecoverySurviveRestartWithoutCrossDocumentLeakage() {
+        val filesDir = Files.createTempDirectory("editor-restart-round-trip").toFile()
+        try {
+            val documentsDir = File(filesDir, "documents").apply { mkdirs() }
+            val documentA = "content://provider/document/restart-a"
+            val documentB = "content://provider/document/restart-b"
+            val workingA = File(documentsDir, "working-a.pdf").apply {
+                writeBytes(byteArrayOf(1, 2, 3, 4))
+            }
+            val workingB = File(documentsDir, "working-b.pdf").apply {
+                writeBytes(byteArrayOf(5, 6, 7, 8))
+            }
+            val elementA = TextElement(
+                id = "restart-a-overlay", pageIndex = 0, x = 10f, y = 20f,
+                width = 100f, height = 30f, text = "Document A unsaved work"
+            )
+            val elementB = TextElement(
+                id = "restart-b-overlay", pageIndex = 2, x = 30f, y = 40f,
+                width = 120f, height = 35f, text = "Document B unsaved work"
+            )
+            val highlightA = PdfTextHighlight(
+                id = "restart-a-highlight", pageIndex = 0,
+                bounds = listOf(PdfHighlightRect(1f, 2f, 30f, 12f)),
+                color = 0xFFFFFF00, opacity = 0.4f
+            )
+            val highlightB = PdfTextHighlight(
+                id = "restart-b-highlight", pageIndex = 2,
+                bounds = listOf(PdfHighlightRect(4f, 5f, 40f, 18f)),
+                color = 0xFF00FF00, opacity = 0.6f
+            )
+
+            // Persist each document independently before simulating process death.
+            assertEquals(
+                true,
+                EditorDraftStore.save(
+                    EditorDraftStore.draftFile(filesDir, documentA),
+                    documentA, mapOf(0 to listOf(elementA)), mapOf(0 to listOf(highlightA))
+                )
+            )
+            assertEquals(
+                true,
+                EditorDraftStore.save(
+                    EditorDraftStore.draftFile(filesDir, documentB),
+                    documentB, mapOf(2 to listOf(elementB)), mapOf(2 to listOf(highlightB))
+                )
+            )
+            assertEquals(true, EditorSourceRecoveryStore.save(filesDir, documentA, workingA))
+            assertEquals(true, EditorSourceRecoveryStore.save(filesDir, documentB, workingB))
+
+            // A fresh read models a new ViewModel/process restoring either document.
+            val restoredA = EditorDraftStore.loadSnapshot(
+                EditorDraftStore.draftFile(filesDir, documentA), documentA
+            )
+            val restoredB = EditorDraftStore.loadSnapshot(
+                EditorDraftStore.draftFile(filesDir, documentB), documentB
+            )
+
+            assertEquals(mapOf(0 to listOf(elementA)), restoredA?.elementsByPage)
+            assertEquals(mapOf(0 to listOf(highlightA)), restoredA?.highlightsByPage)
+            assertEquals(true, restoredA?.hasHighlightState)
+            assertEquals(mapOf(2 to listOf(elementB)), restoredB?.elementsByPage)
+            assertEquals(mapOf(2 to listOf(highlightB)), restoredB?.highlightsByPage)
+            assertEquals(true, restoredB?.hasHighlightState)
+            assertEquals(workingA.canonicalFile, EditorSourceRecoveryStore.load(filesDir, documentA))
+            assertEquals(workingB.canonicalFile, EditorSourceRecoveryStore.load(filesDir, documentB))
+        } finally {
+            filesDir.deleteRecursively()
+        }
+    }
+
 }
