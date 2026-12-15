@@ -169,13 +169,21 @@ object EditorDraftStore {
                             right = fields[offset + 2].toFloat(),
                             bottom = fields[offset + 3].toFloat()
                         )
+                    }.also { bounds ->
+                        require(bounds.all { rect ->
+                            rect.left.isFinite() && rect.top.isFinite() &&
+                                rect.right.isFinite() && rect.bottom.isFinite() &&
+                                rect.left <= rect.right && rect.top <= rect.bottom
+                        })
                     }
+                    val opacity = fields[4].toFloat()
+                    require(opacity.isFinite() && opacity in 0f..1f)
                     val highlight = PdfTextHighlight(
                         id = dec(fields[2]),
                         pageIndex = page,
                         bounds = rects,
                         color = fields[3].toLong(),
-                        opacity = fields[4].toFloat()
+                        opacity = opacity
                     )
                     highlights.getOrPut(page) { mutableListOf() }.add(highlight)
                 } else {
