@@ -88,15 +88,20 @@ object EditorElementCodec {
         val zIndex = f[9].toInt()
         val locked = f[10] == "1"
         val opacity = f[11].toFloat()
+        require(pageIndex >= 0)
+        require(listOf(x, y, width, height, rotation, opacity).all { it.isFinite() })
+        require(width >= 0f && height >= 0f && opacity in 0f..1f)
         when (type) {
             "TEXT" -> {
                 require(f.size == 21)
+                val fontSize = f[13].toFloat()
+                require(fontSize.isFinite() && fontSize > 0f)
                 TextElement(
                     id = id, pageIndex = pageIndex, x = x, y = y,
                     width = width, height = height, rotationDegrees = rotation,
                     zIndex = zIndex, isLocked = locked, opacity = opacity,
                     text = dec(f[12]),
-                    fontSizePt = f[13].toFloat(),
+                    fontSizePt = fontSize,
                     fontName = dec(f[14]),
                     isBold = f[15] == "1",
                     isItalic = f[16] == "1",
@@ -118,6 +123,8 @@ object EditorElementCodec {
             }
             "SHAPE" -> {
                 require(f.size == 16)
+                val strokeWidth = f[15].toFloat()
+                require(strokeWidth.isFinite() && strokeWidth >= 0f)
                 ShapeElement(
                     id = id, pageIndex = pageIndex, x = x, y = y,
                     width = width, height = height, rotationDegrees = rotation,
@@ -125,7 +132,7 @@ object EditorElementCodec {
                     shapeType = enumOrDefault(f[12], ShapeType.RECTANGLE),
                     strokeColor = f[13].toLong(),
                     fillColor = f[14].takeIf { it.isNotEmpty() }?.toLong(),
-                    strokeWidthPt = f[15].toFloat()
+                    strokeWidthPt = strokeWidth
                 )
             }
             "SIGNATURE" -> {
@@ -137,8 +144,13 @@ object EditorElementCodec {
                 require(f.size == pointsEnd || f.size >= pointsEnd + 2)
                 val points = ArrayList<Pair<Float, Float>>(pointCount)
                 for (i in 0 until pointCount) {
-                    points += f[15 + i * 2].toFloat() to f[16 + i * 2].toFloat()
+                    val px = f[15 + i * 2].toFloat()
+                    val py = f[16 + i * 2].toFloat()
+                    require(px.isFinite() && py.isFinite())
+                    points += px to py
                 }
+                val inkWidth = f[13].toFloat()
+                require(inkWidth.isFinite() && inkWidth > 0f)
                 // Old records end immediately after the points and retain the
                 // original defaults. New records append normalized + breaks.
                 val normalized = if (f.size == pointsEnd) false else f[pointsEnd] == "1"
@@ -159,7 +171,7 @@ object EditorElementCodec {
                     pathPointsNormalized = normalized,
                     strokeStartIndices = strokeStarts,
                     inkColor = f[12].toLong(),
-                    inkWidthPt = f[13].toFloat()
+                    inkWidthPt = inkWidth
                 )
             }
             else -> null
