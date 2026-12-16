@@ -292,6 +292,29 @@ class EditorDraftStoreTest {
     }
 
     @Test
+    fun malformedOverlayGeometryAndStyleValuesAreRejected() {
+        val text = TextElement(
+            id = "finite-check", pageIndex = 0, x = 10f, y = 20f,
+            width = 100f, height = 30f, text = "safe"
+        )
+        val encodedText = EditorElementCodec.serializeElement(0, text)
+        val malformedPosition = encodedText.replace("\t10.0\t20.0\t", "\tNaN\t20.0\t")
+        val malformedOpacity = encodedText.replace("\t1.0\t", "\t2.0\t")
+
+        assertNull(EditorElementCodec.deserializeElement(malformedPosition))
+        assertNull(EditorElementCodec.deserializeElement(malformedOpacity))
+
+        val signature = SignatureElement(
+            id = "finite-signature", pageIndex = 0, x = 0f, y = 0f,
+            width = 20f, height = 20f, pathPoints = listOf(0f to 0f, 1f to 1f)
+        )
+        val encodedSignature = EditorElementCodec.serializeElement(0, signature)
+        val malformedPoint = encodedSignature.replace("\t0.0\t0.0\t1.0\t1.0\t", "\t0.0\t0.0\tInfinity\t1.0\t")
+
+        assertNull(EditorElementCodec.deserializeElement(malformedPoint))
+    }
+
+    @Test
     fun malformedHighlightGeometryAndOpacityAreRejected() {
         val uri = "content://provider/document/malformed-highlight"
         val highlight = PdfTextHighlight(
