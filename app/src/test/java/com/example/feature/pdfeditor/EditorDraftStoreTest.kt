@@ -308,7 +308,8 @@ class EditorDraftStoreTest {
             width = 10f, height = 10f, imageUri = "content://image"
         )
         val malformedAspectRatio = EditorElementCodec.serializeElement(0, image)
-            .replace("\tcontent://image\t1", "\tcontent://image\tmaybe")
+            .split('\t').toMutableList().also { it[13] = "maybe" }
+            .joinToString("\t")
         assertNull(EditorElementCodec.deserializeElement(malformedAspectRatio))
 
         val signature = SignatureElement(
@@ -316,7 +317,8 @@ class EditorDraftStoreTest {
             width = 10f, height = 10f, pathPoints = listOf(0f to 0f)
         )
         val malformedNormalized = EditorElementCodec.serializeElement(0, signature)
-            .replace("\t1\t0", "\ttrue\t0")
+            .split('\t').toMutableList().also { it[17] = "true" }
+            .joinToString("\t")
         assertNull(EditorElementCodec.deserializeElement(malformedNormalized))
     }
 
