@@ -86,7 +86,7 @@ object EditorElementCodec {
         val height = f[7].toFloat()
         val rotation = f[8].toFloat()
         val zIndex = f[9].toInt()
-        val locked = f[10] == "1"
+        val locked = parseBool(f[10])
         val opacity = f[11].toFloat()
         require(pageIndex >= 0)
         require(listOf(x, y, width, height, rotation, opacity).all { it.isFinite() })
@@ -103,9 +103,9 @@ object EditorElementCodec {
                     text = dec(f[12]),
                     fontSizePt = fontSize,
                     fontName = dec(f[14]),
-                    isBold = f[15] == "1",
-                    isItalic = f[16] == "1",
-                    isUnderline = f[17] == "1",
+                    isBold = parseBool(f[15]),
+                    isItalic = parseBool(f[16]),
+                    isUnderline = parseBool(f[17]),
                     textColor = f[18].toLong(),
                     backgroundColor = f[19].takeIf { it.isNotEmpty() }?.toLong(),
                     textAlign = dec(f[20])
@@ -118,7 +118,7 @@ object EditorElementCodec {
                     width = width, height = height, rotationDegrees = rotation,
                     zIndex = zIndex, isLocked = locked, opacity = opacity,
                     imageUri = dec(f[12]),
-                    maintainAspectRatio = f[13] == "1"
+                    maintainAspectRatio = parseBool(f[13])
                 )
             }
             "SHAPE" -> {
@@ -153,7 +153,7 @@ object EditorElementCodec {
                 require(inkWidth.isFinite() && inkWidth > 0f)
                 // Old records end immediately after the points and retain the
                 // original defaults. New records append normalized + breaks.
-                val normalized = if (f.size == pointsEnd) false else f[pointsEnd] == "1"
+                val normalized = if (f.size == pointsEnd) false else parseBool(f[pointsEnd])
                 val strokeStarts = if (f.size == pointsEnd) emptyList() else {
                     val count = f[pointsEnd + 1].toInt()
                     require(count in 0..pointCount)
@@ -177,6 +177,12 @@ object EditorElementCodec {
             else -> null
         }
     }.getOrNull()
+
+    private fun parseBool(value: String): Boolean = when (value) {
+        "1" -> true
+        "0" -> false
+        else -> throw IllegalArgumentException("Invalid boolean field")
+    }
 
     private fun bool(value: Boolean): String = if (value) "1" else "0"
 

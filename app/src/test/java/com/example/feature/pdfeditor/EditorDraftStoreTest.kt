@@ -292,6 +292,35 @@ class EditorDraftStoreTest {
     }
 
     @Test
+    fun malformedBooleanFieldsAreRejectedAcrossOverlayTypes() {
+        val text = TextElement(
+            id = "boolean-check", pageIndex = 0, x = 1f, y = 2f,
+            width = 30f, height = 12f, text = "strict flags"
+        )
+        val encodedText = EditorElementCodec.serializeElement(0, text)
+        val malformedLock = encodedText.replace("\t0\t1.0\t", "\ttrue\t1.0\t")
+        val malformedBold = encodedText.replace("\t0\t0\t0\t", "\t2\t0\t0\t")
+        assertNull(EditorElementCodec.deserializeElement(malformedLock))
+        assertNull(EditorElementCodec.deserializeElement(malformedBold))
+
+        val image = ImageElement(
+            id = "boolean-image", pageIndex = 0, x = 0f, y = 0f,
+            width = 10f, height = 10f, imageUri = "content://image"
+        )
+        val malformedAspectRatio = EditorElementCodec.serializeElement(0, image)
+            .replace("\tcontent://image\t1", "\tcontent://image\tmaybe")
+        assertNull(EditorElementCodec.deserializeElement(malformedAspectRatio))
+
+        val signature = SignatureElement(
+            id = "boolean-signature", pageIndex = 0, x = 0f, y = 0f,
+            width = 10f, height = 10f, pathPoints = listOf(0f to 0f)
+        )
+        val malformedNormalized = EditorElementCodec.serializeElement(0, signature)
+            .replace("\t1\t0", "\ttrue\t0")
+        assertNull(EditorElementCodec.deserializeElement(malformedNormalized))
+    }
+
+    @Test
     fun malformedOverlayGeometryAndStyleValuesAreRejected() {
         val text = TextElement(
             id = "finite-check", pageIndex = 0, x = 10f, y = 20f,
