@@ -206,6 +206,10 @@ internal class PdfBengaliNativeTextEngine(private val context: Context) {
         output.createOutputStream(COSName.FLATE_DECODE).use { stream ->
             ContentStreamWriter(stream).writeTokens(rewritten)
         }
+        // Only the page content is replaced here. The caller must save through
+        // PdfFreshDocumentCopy (as PdfNativeTextEditEngine does) instead of saving
+        // this loaded document, or the replaced text run can remain recoverable
+        // through references to the old page objects.
         page.setContents(output)
     }
 

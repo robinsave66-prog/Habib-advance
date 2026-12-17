@@ -117,4 +117,33 @@ class PdfSignatureStampEngineTest {
         assertFalse(output.exists())
         assertTrue(source.exists())
     }
+
+    @Test
+    fun stampNeverOverwritesOrDeletesPreExistingOutput() = runBlocking {
+        val directory = File(context.filesDir, "documents").apply { mkdirs() }
+        val preExisting = File(directory, "signature-unique-output-test.pdf")
+        preExisting.writeText("pre-existing content")
+        try {
+            val output = engine.stamp(
+                Uri.fromFile(source), signaturePng(), 1, "signature-unique-output-test.pdf"
+            )
+            assertTrue("Output must use a unique name", output.name != preExisting.name)
+            assertEquals("pre-existing content", preExisting.readText())
+            assertTrue(output.length() > 0L)
+            output.delete()
+            // A failing stamp must also leave the pre-existing file untouched.
+            assertThrows(IllegalArgumentException::class.java) {
+                runBlocking {
+                    engine.stamp(
+                        Uri.fromFile(source), signaturePng(), 99,
+                        "signature-unique-output-test.pdf"
+                    )
+                }
+            }
+            assertEquals("pre-existing content", preExisting.readText())
+        } finally {
+            preExisting.delete()
+        }
+        Unit
+    }
 }

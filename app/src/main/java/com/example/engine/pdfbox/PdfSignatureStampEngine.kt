@@ -11,7 +11,8 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 
-/** Adds a transparent PNG signature while retaining all original PDF page content. */
+/** Adds a transparent PNG signature image (a visual stamp, not a cryptographic
+ * digital signature) while retaining all original PDF page content. */
 class PdfSignatureStampEngine(private val context: Context) {
     suspend fun stamp(
         sourceUri: Uri,
@@ -23,12 +24,14 @@ class PdfSignatureStampEngine(private val context: Context) {
         widthFraction: Float = 0.38f
     ): File = withContext(Dispatchers.IO) {
         require(signaturePng.isNotEmpty()) { "The signature image is empty." }
+        require(signaturePng.size <= MAX_SIGNATURE_BYTES) { "The signature image is too large." }
         PDFBoxResourceLoader.init(context)
         val source = File(context.cacheDir, "signature-stamp-source-${System.nanoTime()}.pdf")
         val directory = File(context.filesDir, "documents").apply { mkdirs() }
-        val safeName = outputFileName.substringAfterLast('/').substringAfterLast('\\')
-            .let { if (it.endsWith(".pdf", true)) it else "$it.pdf" }
-        val output = File(directory, safeName)
+        // Reserve a unique output file atomically. A pre-existing file with the
+        // requested name is never overwritten, and the failure path below can only
+        // delete the file reserved here.
+        val output = reserveUniqueOutputFile(directory, outputFileName)
         try {
             context.contentResolver.openInputStream(sourceUri)?.use { input ->
                 FileOutputStream(source).use { destination -> input.copyTo(destination) }
@@ -41,7 +44,9 @@ class PdfSignatureStampEngine(private val context: Context) {
                 }
                 val page = document.getPage(targetPageOneBased - 1)
                 val image = PDImageXObject.createFromByteArray(document, signaturePng, "signature")
-                val box = page.mediaBox
+                // Place inside the visible CropBox, not the (possibly larger or
+                // offset) MediaBox.
+                val box = page.cropBox
                 val placement = calculateSignaturePlacement(
                     pageWidth = box.width, pageHeight = box.height,
                     imageWidth = image.width.toFloat(), imageHeight = image.height.toFloat(),
@@ -49,11 +54,22 @@ class PdfSignatureStampEngine(private val context: Context) {
                     widthFraction = widthFraction
                 )
                 PDPageContentStream(document, page, PDPageContentStream.AppendMode.APPEND, true, true)
-                    .use { it.drawImage(image, placement.x, placement.y, placement.width, placement.height) }
+                    .use {
+                        it.drawImage(
+                            image,
+                            box.lowerLeftX + placement.x,
+                            box.lowerLeftY + placement.y,
+                            placement.width,
+                            placement.height
+                        )
+                    }
                 document.save(output)
             }
+            require(output.isFile && output.length() > 0L) { "The stamped PDF could not be saved." }
             output
         } catch (error: Exception) {
+            // Only the uniquely reserved file created above is removed; a
+            // pre-existing file is never deleted or overwritten.
             output.delete()
             throw error
         } finally {
@@ -85,4 +101,20 @@ internal fun calculateSignaturePlacement(
     val width = minOf(pageWidth * widthFraction.coerceIn(0.10f, 0.70f), pageHeight * 0.45f / aspectRatio, pageWidth)
     val height = width * aspectRatio
     return SignaturePlacement((pageWidth - width) * horizontal, (pageHeight - height) * vertical, width, height)
+}
+
+private const val MAX_SIGNATURE_BYTES = 25 * 1024 * 1024
+
+/** Creates and reserves a new empty file, suffixing "(1)", "(2)", ... until unique. */
+internal fun reserveUniqueOutputFile(directory: File, outputFileName: String): File {
+    val requested = outputFileName.substringAfterLast('/').substringAfterLast('\\').trim()
+    val base = requested.replace(Regex("\\.pdf$", RegexOption.IGNORE_CASE), "")
+        .ifBlank { "Signature_Stamped_Document" }
+    var candidate = File(directory, "$base.pdf")
+    var suffix = 1
+    while (!candidate.createNewFile()) {
+        candidate = File(directory, "$base($suffix).pdf")
+        suffix++
+    }
+    return candidate
 }

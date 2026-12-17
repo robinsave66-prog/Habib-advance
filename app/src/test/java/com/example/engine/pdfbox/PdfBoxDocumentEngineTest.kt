@@ -4,18 +4,30 @@ import android.content.Context
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.cos.COSArray
+import com.tom_roush.pdfbox.cos.COSDictionary
+import com.tom_roush.pdfbox.cos.COSFloat
+import com.tom_roush.pdfbox.cos.COSName
+import com.tom_roush.pdfbox.cos.COSString
+import com.tom_roush.pdfbox.cos.COSStream
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
+import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
+import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
+import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.util.zip.InflaterInputStream
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -315,4 +327,297 @@ class PdfBoxDocumentEngineTest {
         assertTrue(source.exists())
     }
 
+    @Test
+    fun importedKeptPageRetainsExtractableTextBeforeAndAfterSave() {
+        val input = File(context.cacheDir, "resource-copy-diagnostic-input.pdf")
+        val output = File(context.cacheDir, "resource-copy-diagnostic-output.pdf")
+        val expectedText = "RESOURCE COPY DIAGNOSTIC"
+        PDDocument().use { sourceDocument ->
+            val page = PDPage(PDRectangle(300f, 400f))
+            sourceDocument.addPage(page)
+            PDPageContentStream(sourceDocument, page).use { stream ->
+                stream.beginText()
+                stream.setFont(PDType1Font.HELVETICA, 14f)
+                stream.newLineAtOffset(30f, 350f)
+                stream.showText(expectedText)
+                stream.endText()
+            }
+            sourceDocument.save(input)
+        }
+
+        PDDocument.load(input).use { sourceDocument ->
+            val sourceText = PDFTextStripper().getText(sourceDocument)
+            assertTrue("Source fixture must contain text; extracted: $sourceText", sourceText.contains(expectedText))
+            PDDocument().use { destination ->
+                val imported = PdfFreshDocumentCopy.importKeptPage(
+                    destination, sourceDocument.getPage(0), preserveAnnotations = false
+                )
+                assertTrue("Imported page must have resources", imported.resources != null)
+                val beforeSaveText = PDFTextStripper().getText(destination)
+                assertTrue("Text missing before destination save; extracted: $beforeSaveText", beforeSaveText.contains(expectedText))
+                destination.save(output)
+            }
+        }
+
+        PDDocument.load(output).use { savedDocument ->
+            val afterSaveText = PDFTextStripper().getText(savedDocument)
+            assertTrue("Text missing after destination save; extracted: $afterSaveText", afterSaveText.contains(expectedText))
+        }
+        input.delete()
+        output.delete()
+    }
+
+    @Test
+    fun rotatedPageTextSurvivesFreshCopyWithoutAnnotations() {
+        val extracted = importFixtureAndExtractText(rotation = 90, includeAnnotations = false)
+        assertTrue("Rotation-only import lost kept text; extracted: $extracted",
+            extracted.withoutWhitespace().contains("KEEPTHISPAGE"))
+    }
+
+    @Test
+    fun annotationsDoNotRemoveKeptPageTextDuringFreshCopy() {
+        val extracted = importFixtureAndExtractText(rotation = 0, includeAnnotations = true)
+        assertTrue("Annotation-only import lost kept text; extracted: $extracted",
+            extracted.contains("KEEP THIS PAGE"))
+    }
+
+    @Test
+    fun rotatedPageWithAnnotationsKeepsTextDuringFreshCopy() {
+        val extracted = importFixtureAndExtractText(rotation = 90, includeAnnotations = true)
+        assertTrue("Rotation plus annotations lost kept text; extracted: $extracted",
+            extracted.withoutWhitespace().contains("KEEPTHISPAGE"))
+    }
+
+    private fun String.withoutWhitespace(): String = filterNot { it.isWhitespace() }
+
+    private fun importFixtureAndExtractText(rotation: Int, includeAnnotations: Boolean): String {
+        val input = File(context.cacheDir, "isolation-$rotation-$includeAnnotations-input.pdf")
+        val output = File(context.cacheDir, "isolation-$rotation-$includeAnnotations-output.pdf")
+        PDDocument().use { sourceDocument ->
+            val page = PDPage(PDRectangle(300f, 400f))
+            page.rotation = rotation
+            sourceDocument.addPage(page)
+            PDPageContentStream(sourceDocument, page).use { stream ->
+                stream.beginText()
+                stream.setFont(PDType1Font.HELVETICA, 14f)
+                stream.newLineAtOffset(30f, 350f)
+                stream.showText("KEEP THIS PAGE")
+                stream.endText()
+            }
+            if (includeAnnotations) {
+                page.cosObject.setItem(COSName.ANNOTS, COSArray().apply {
+                    add(COSDictionary().apply {
+                        setItem(COSName.SUBTYPE, COSName.getPDFName("Text"))
+                        setItem(COSName.RECT, COSArray().apply {
+                            add(COSFloat(10f)); add(COSFloat(10f))
+                            add(COSFloat(40f)); add(COSFloat(40f))
+                        })
+                        setItem(COSName.getPDFName("Contents"), COSString("KEEP-NOTE"))
+                        setItem(COSName.getPDFName("P"), page.cosObject)
+                    })
+                })
+            }
+            // Match the source document's unrelated catalog payloads from the failing case.
+            sourceDocument.documentInformation.title = "CATALOG-DIAGNOSTIC"
+            val catalog = sourceDocument.documentCatalog.cosObject
+            catalog.setItem(COSName.NAMES, COSDictionary().apply {
+                setItem(COSName.EMBEDDED_FILES, COSDictionary().apply {
+                    setItem(COSName.getPDFName("Names"), COSArray().apply {
+                        add(COSString("CATALOG-DIAGNOSTIC"))
+                        add(COSDictionary())
+                    })
+                })
+            })
+            catalog.setItem(COSName.ACRO_FORM, COSDictionary().apply {
+                setItem(COSName.getPDFName("DA"), COSString("CATALOG-DIAGNOSTIC"))
+            })
+            catalog.setItem(COSName.getPDFName("StructTreeRoot"), COSDictionary().apply {
+                setItem(COSName.getPDFName("ActualText"), COSString("CATALOG-DIAGNOSTIC"))
+            })
+            sourceDocument.save(input)
+        }
+
+        PDDocument.load(input).use { sourceDocument ->
+            PDDocument().use { destination ->
+                PdfFreshDocumentCopy.importKeptPage(
+                    destination, sourceDocument.getPage(0), preserveAnnotations = includeAnnotations
+                )
+                destination.save(output)
+            }
+        }
+        val extracted = PDDocument.load(output).use { PDFTextStripper().getText(it) }
+        input.delete()
+        output.delete()
+        return extracted
+    }
+
+    @Test
+    fun deletePagesDoesNotLeaveDeletedContentRecoverableInOutputBytes() = runBlocking {
+        val secret = "ZQXDELETEDSECRET98765"
+        val secretSource = File(context.cacheDir, "delete-secret-source.pdf")
+        PDDocument().use { document ->
+            val keptPage = PDPage(PDRectangle(300f, 400f))
+            document.addPage(keptPage)
+            keptPage.rotation = 90
+            PDPageContentStream(document, keptPage).use { stream ->
+                stream.beginText()
+                stream.setFont(PDType1Font.HELVETICA, 14f)
+                stream.newLineAtOffset(30f, 350f)
+                stream.showText("KEEP THIS PAGE")
+                stream.endText()
+            }
+            val deletedPage = PDPage(PDRectangle(300f, 400f))
+            document.addPage(deletedPage)
+            PDPageContentStream(document, deletedPage).use { stream ->
+                stream.beginText()
+                stream.setFont(PDType1Font.HELVETICA, 14f)
+                stream.newLineAtOffset(30f, 350f)
+                stream.showText(secret)
+                stream.endText()
+            }
+            // A kept note annotation must survive; a kept link whose destination is
+            // the deleted page must not pull the deleted page into the output.
+            keptPage.cosObject.setItem(COSName.ANNOTS, COSArray().apply {
+                add(COSDictionary().apply {
+                    setItem(COSName.SUBTYPE, COSName.getPDFName("Text"))
+                    setItem(COSName.RECT, COSArray().apply {
+                        add(COSFloat(10f)); add(COSFloat(10f))
+                        add(COSFloat(40f)); add(COSFloat(40f))
+                    })
+                    setItem(COSName.getPDFName("Contents"), COSString("KEEP-NOTE"))
+                    setItem(COSName.getPDFName("P"), keptPage.cosObject)
+                })
+                add(COSDictionary().apply {
+                    setItem(COSName.SUBTYPE, COSName.getPDFName("Link"))
+                    setItem(COSName.RECT, COSArray().apply {
+                        add(COSFloat(50f)); add(COSFloat(10f))
+                        add(COSFloat(90f)); add(COSFloat(40f))
+                    })
+                    setItem(COSName.getPDFName("Dest"), COSArray().apply {
+                        add(deletedPage.cosObject)
+                        add(COSName.getPDFName("Fit"))
+                    })
+                })
+            })
+            // Document-level copies of the secret must not be carried over either.
+            document.documentInformation.title = secret
+            val catalog = document.documentCatalog.cosObject
+            catalog.setItem(COSName.NAMES, COSDictionary().apply {
+                setItem(COSName.EMBEDDED_FILES, COSDictionary().apply {
+                    setItem(COSName.getPDFName("Names"), COSArray().apply {
+                        add(COSString(secret))
+                        add(COSDictionary())
+                    })
+                })
+            })
+            catalog.setItem(COSName.ACRO_FORM, COSDictionary().apply {
+                setItem(COSName.getPDFName("DA"), COSString(secret))
+            })
+            catalog.setItem(COSName.getPDFName("StructTreeRoot"), COSDictionary().apply {
+                setItem(COSName.getPDFName("ActualText"), COSString(secret))
+            })
+            document.save(secretSource)
+        }
+
+        // deletePages refuses to overwrite an existing output; clear any
+        // leftover from a previous run in a reused Robolectric sandbox.
+        File(context.filesDir, "documents/delete-secret-output.pdf").delete()
+        val output = engine.deletePages(
+            Uri.fromFile(secretSource), setOf(1), "delete-secret-output.pdf"
+        )
+        assertSecretAbsentFromSavedPdf(output, secret)
+        PDDocument.load(output).use { result ->
+            assertEquals(1, result.numberOfPages)
+            assertEquals("Kept page rotation must be preserved", 90, result.getPage(0).rotation)
+            assertTrue(PDFTextStripper().getText(result).withoutWhitespace().contains("KEEPTHISPAGE"))
+            assertTrue(
+                "Kept page note annotation must be preserved",
+                result.getPage(0).annotations.any { it.contents == "KEEP-NOTE" }
+            )
+            val catalog = result.documentCatalog.cosObject
+            assertFalse(catalog.containsKey(COSName.NAMES))
+            assertFalse(catalog.containsKey(COSName.ACRO_FORM))
+            assertFalse(catalog.containsKey(COSName.getPDFName("StructTreeRoot")))
+        }
+    }
+
+}
+
+/**
+ * Asserts [secret] is not recoverable from the saved file bytes: neither in raw
+ * form, nor hex-encoded (PDF strings are often written as hex), nor inside any
+ * Flate-compressed stream. This catches removed content that survives as an
+ * orphaned or still-referenced object even when text extraction looks clean.
+ */
+internal fun assertSecretAbsentFromSavedPdf(file: File, secret: String) {
+    val bytes = file.readBytes()
+    val rawText = String(bytes, Charsets.ISO_8859_1)
+    assertFalse("Secret must not appear in raw output bytes", rawText.contains(secret))
+    listOf(Charsets.US_ASCII, Charsets.UTF_16BE).forEach { charset ->
+        val hex = secret.toByteArray(charset)
+            .joinToString("") { byte -> "%02X".format(byte.toInt() and 0xFF) }
+        assertFalse(
+            "Secret must not appear hex-encoded in output bytes",
+            rawText.contains(hex, ignoreCase = true)
+        )
+    }
+    var searchFrom = 0
+    while (true) {
+        val streamKeyword = rawText.indexOf("stream", searchFrom)
+        if (streamKeyword < 0) break
+        // Skip the "stream" inside "endstream".
+        if (streamKeyword >= 3 && rawText.substring(streamKeyword - 3, streamKeyword) == "end") {
+            searchFrom = streamKeyword + "stream".length
+            continue
+        }
+        var dataStart = streamKeyword + "stream".length
+        if (rawText.startsWith("\r\n", dataStart)) dataStart += 2
+        else if (rawText.startsWith("\n", dataStart) || rawText.startsWith("\r", dataStart)) dataStart += 1
+        val dataEnd = rawText.indexOf("endstream", dataStart)
+        if (dataEnd < 0) break
+        var segmentEnd = dataEnd
+        while (segmentEnd > dataStart &&
+            (bytes[segmentEnd - 1] == '\n'.code.toByte() || bytes[segmentEnd - 1] == '\r'.code.toByte())
+        ) {
+            segmentEnd--
+        }
+        val segment = bytes.copyOfRange(dataStart, segmentEnd)
+        val inflated = runCatching {
+            InflaterInputStream(ByteArrayInputStream(segment)).use { it.readBytes() }
+        }.getOrNull()
+        if (inflated != null) {
+            val inflatedText = String(inflated, Charsets.ISO_8859_1)
+            assertFalse(
+                "Secret must not appear in any inflated output stream",
+                inflatedText.contains(secret)
+            )
+            val utf16Secret = String(secret.toByteArray(Charsets.UTF_16BE), Charsets.ISO_8859_1)
+            assertFalse(
+                "Secret must not appear UTF-16BE in any inflated output stream",
+                inflatedText.contains(utf16Secret)
+            )
+        }
+        searchFrom = dataEnd + "endstream".length
+    }
+
+    // Decode every indirect stream using its declared PDF filters, including
+    // streams in the cross-reference object table that are not page-tree reachable.
+    PDDocument.load(file).use { document ->
+        document.document.objects.forEachIndexed { index, cosObject ->
+            val stream = cosObject.getObject() as? COSStream ?: return@forEachIndexed
+            val decodedText = stream.createInputStream().use {
+                String(it.readBytes(), Charsets.ISO_8859_1)
+            }
+            assertFalse("Secret must not appear in decoded PDF stream #$index", decodedText.contains(secret))
+            val utf16Secret = String(secret.toByteArray(Charsets.UTF_16BE), Charsets.ISO_8859_1)
+            assertFalse("Secret must not appear UTF-16BE in decoded PDF stream #$index", decodedText.contains(utf16Secret))
+            listOf(Charsets.US_ASCII, Charsets.UTF_16BE).forEach { charset ->
+                val hex = secret.toByteArray(charset).joinToString("") { byte ->
+                    "%02X".format(byte.toInt() and 0xFF)
+                }
+                assertFalse("Secret must not appear hex-encoded in decoded PDF stream #$index",
+                    decodedText.contains(hex, ignoreCase = true))
+            }
+        }
+    }
 }

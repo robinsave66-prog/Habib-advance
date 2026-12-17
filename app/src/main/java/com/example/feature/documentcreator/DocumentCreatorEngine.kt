@@ -5,8 +5,14 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextDirectionHeuristics
+import android.text.TextPaint
+import com.example.engine.editor.localStrokesPt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -146,7 +152,9 @@ object DocumentCreatorEngine {
         pageWidthPt: Int,
         pageHeightPt: Int,
         elementsByPage: Map<Int, List<com.example.engine.editor.EditorElement>>,
-        outputFileName: String
+        outputFileName: String,
+        /** Page background shown in the creator preview; exported as-is (WYSIWYG). */
+        pageBackgroundColor: Long = 0xFFFFFFFF
     ): File = withContext(Dispatchers.IO) {
         require(pageCount > 0) { "A PDF must contain at least one page." }
         require(pageWidthPt > 0 && pageHeightPt > 0) { "PDF page dimensions must be positive." }
@@ -169,8 +177,8 @@ object DocumentCreatorEngine {
                 val page = doc.startPage(pageInfo)
                 val canvas = page.canvas
 
-                // Background
-                canvas.drawColor(Color.WHITE)
+                // Background: the color chosen in the creator preview.
+                canvas.drawColor(pageBackgroundColor.toInt())
 
                 val elements = elementsByPage[p].orEmpty().sortedBy { it.zIndex }
                 for (elem in elements) {
@@ -181,27 +189,70 @@ object DocumentCreatorEngine {
 
                     when (elem) {
                         is com.example.engine.editor.TextElement -> {
+                            // Shaped, wrapped layout (Bengali/Arabic/Latin) with
+                            // bold/italic, matching the creator preview instead
+                            // of one overflowing drawText line. 2pt inset
+                            // matches the preview padding.
+                            val inset = 2f
+                            val hasBengali = elem.text.any { it.code in 0x0980..0x09FF }
+                            val baseTypeface = if (hasBengali) {
+                                runCatching {
+                                    Typeface.createFromAsset(
+                                        context.assets, "fonts/NotoSansBengali[wdth,wght].ttf"
+                                    )
+                                }.getOrElse { Typeface.create("sans-serif", Typeface.NORMAL) }
+                            } else {
+                                Typeface.create("sans-serif", Typeface.NORMAL)
+                            }
+                            val typefaceStyle = when {
+                                elem.isBold && elem.isItalic -> Typeface.BOLD_ITALIC
+                                elem.isBold -> Typeface.BOLD
+                                elem.isItalic -> Typeface.ITALIC
+                                else -> Typeface.NORMAL
+                            }
+                            val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                                color = elem.textColor.toInt()
+                                textSize = elem.fontSizePt.coerceAtLeast(1f)
+                                typeface = Typeface.create(baseTypeface, typefaceStyle)
+                                isUnderlineText = elem.isUnderline
+                                alpha = (elem.opacity.coerceIn(0f, 1f) * 255).toInt()
+                            }
+                            val layoutWidth = (elem.width - inset * 2).toInt().coerceAtLeast(1)
+                            val layout = StaticLayout.Builder
+                                .obtain(elem.text, 0, elem.text.length, textPaint, layoutWidth)
+                                .setAlignment(
+                                    when (elem.textAlign.uppercase()) {
+                                        "CENTER" -> Layout.Alignment.ALIGN_CENTER
+                                        "RIGHT" -> Layout.Alignment.ALIGN_OPPOSITE
+                                        else -> Layout.Alignment.ALIGN_NORMAL
+                                    }
+                                )
+                                .setIncludePad(false)
+                                .setBreakStrategy(Layout.BREAK_STRATEGY_HIGH_QUALITY)
+                                .setTextDirection(
+                                    if (elem.text.any {
+                                            it.code in 0x0600..0x06FF || it.code in 0x0750..0x077F ||
+                                                it.code in 0x08A0..0x08FF
+                                        }
+                                    ) TextDirectionHeuristics.FIRSTSTRONG_RTL
+                                    else TextDirectionHeuristics.FIRSTSTRONG_LTR
+                                )
+                                .build()
                             if (elem.backgroundColor != null) {
                                 val bgPaint = Paint().apply {
                                     color = elem.backgroundColor.toInt()
                                     style = Paint.Style.FILL
                                 }
-                                canvas.drawRect(elem.x, elem.y, elem.x + elem.width, elem.y + elem.height, bgPaint)
+                                // Background covers the full wrapped height.
+                                val bgHeight = maxOf(elem.height, layout.height + inset * 2)
+                                canvas.drawRect(
+                                    elem.x, elem.y, elem.x + elem.width, elem.y + bgHeight, bgPaint
+                                )
                             }
-                            val textPaint = Paint().apply {
-                                color = elem.textColor.toInt()
-                                textSize = elem.fontSizePt
-                                isFakeBoldText = elem.isBold
-                                isUnderlineText = elem.isUnderline
-                                isAntiAlias = true
-                            }
-                            val textY = elem.y + elem.fontSizePt
-                            val textX = when (elem.textAlign) {
-                                "CENTER" -> elem.x + (elem.width / 2f) - (textPaint.measureText(elem.text) / 2f)
-                                "RIGHT" -> elem.x + elem.width - textPaint.measureText(elem.text)
-                                else -> elem.x + 4f
-                            }
-                            canvas.drawText(elem.text, textX, textY, textPaint)
+                            canvas.save()
+                            canvas.translate(elem.x + inset, elem.y + inset)
+                            layout.draw(canvas)
+                            canvas.restore()
                         }
                         is com.example.engine.editor.ImageElement -> {
                             val uri = Uri.parse(elem.imageUri)
@@ -223,6 +274,7 @@ object DocumentCreatorEngine {
                                 strokeWidth = elem.strokeWidthPt
                                 style = Paint.Style.STROKE
                                 isAntiAlias = true
+                                alpha = (elem.opacity.coerceIn(0f, 1f) * 255).toInt()
                             }
                             when (elem.shapeType) {
                                 com.example.engine.editor.ShapeType.RECTANGLE -> {
@@ -236,23 +288,35 @@ object DocumentCreatorEngine {
                                     canvas.drawRect(elem.x, elem.y, elem.x + elem.width, elem.y + elem.height, shapePaint)
                                 }
                                 com.example.engine.editor.ShapeType.CIRCLE -> {
-                                    val cx = elem.x + elem.width / 2f
-                                    val cy = elem.y + elem.height / 2f
-                                    val r = minOf(elem.width, elem.height) / 2f
+                                    // Circle/Oval inscribed in the box, as previewed.
+                                    val oval = android.graphics.RectF(
+                                        elem.x, elem.y, elem.x + elem.width, elem.y + elem.height
+                                    )
                                     if (elem.fillColor != null) {
                                         val fillPaint = Paint().apply {
                                             color = elem.fillColor.toInt()
                                             style = Paint.Style.FILL
+                                            isAntiAlias = true
                                         }
-                                        canvas.drawCircle(cx, cy, r, fillPaint)
+                                        canvas.drawOval(oval, fillPaint)
                                     }
-                                    canvas.drawCircle(cx, cy, r, shapePaint)
+                                    canvas.drawOval(oval, shapePaint)
                                 }
                                 com.example.engine.editor.ShapeType.LINE -> {
                                     canvas.drawLine(elem.x, elem.y, elem.x + elem.width, elem.y + elem.height, shapePaint)
                                 }
                                 com.example.engine.editor.ShapeType.ARROW -> {
-                                    canvas.drawLine(elem.x, elem.y + elem.height / 2f, elem.x + elem.width, elem.y + elem.height / 2f, shapePaint)
+                                    val midY = elem.y + elem.height / 2f
+                                    val head = 10f
+                                    canvas.drawLine(elem.x, midY, elem.x + elem.width, midY, shapePaint)
+                                    canvas.drawLine(
+                                        elem.x + elem.width - head, midY - head * 0.6f,
+                                        elem.x + elem.width, midY, shapePaint
+                                    )
+                                    canvas.drawLine(
+                                        elem.x + elem.width - head, midY + head * 0.6f,
+                                        elem.x + elem.width, midY, shapePaint
+                                    )
                                 }
                                 com.example.engine.editor.ShapeType.HIGHLIGHT_BOX -> {
                                     val hlPaint = Paint().apply {
@@ -264,19 +328,32 @@ object DocumentCreatorEngine {
                             }
                         }
                         is com.example.engine.editor.SignatureElement -> {
-                            if (elem.pathPoints.size > 1) {
-                                val sigPaint = Paint().apply {
-                                    color = elem.inkColor.toInt()
-                                    strokeWidth = elem.inkWidthPt
-                                    style = Paint.Style.STROKE
-                                    strokeCap = Paint.Cap.ROUND
-                                    strokeJoin = Paint.Join.ROUND
-                                    isAntiAlias = true
+                            val sigPaint = Paint().apply {
+                                color = elem.inkColor.toInt()
+                                strokeWidth = elem.inkWidthPt
+                                style = Paint.Style.STROKE
+                                strokeCap = Paint.Cap.ROUND
+                                strokeJoin = Paint.Join.ROUND
+                                isAntiAlias = true
+                                alpha = (elem.opacity.coerceIn(0f, 1f) * 255).toInt()
+                            }
+                            // Normalized strokes scale with the element box;
+                            // each pen stroke is drawn separately.
+                            for (stroke in elem.localStrokesPt()) {
+                                if (stroke.size == 1) {
+                                    val dotPaint = Paint(sigPaint).apply { style = Paint.Style.FILL }
+                                    canvas.drawCircle(
+                                        elem.x + stroke.first().first,
+                                        elem.y + stroke.first().second,
+                                        elem.inkWidthPt.coerceAtLeast(0.5f) / 2f,
+                                        dotPaint
+                                    )
+                                    continue
                                 }
                                 val path = android.graphics.Path().apply {
-                                    moveTo(elem.x + elem.pathPoints[0].first, elem.y + elem.pathPoints[0].second)
-                                    for (i in 1 until elem.pathPoints.size) {
-                                        lineTo(elem.x + elem.pathPoints[i].first, elem.y + elem.pathPoints[i].second)
+                                    moveTo(elem.x + stroke[0].first, elem.y + stroke[0].second)
+                                    for (i in 1 until stroke.size) {
+                                        lineTo(elem.x + stroke[i].first, elem.y + stroke[i].second)
                                     }
                                 }
                                 canvas.drawPath(path, sigPaint)

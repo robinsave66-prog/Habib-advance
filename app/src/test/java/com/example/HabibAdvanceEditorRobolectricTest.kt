@@ -532,6 +532,71 @@ class HabibAdvanceEditorRobolectricTest {
     }
 
     @Test
+    fun testConvertPdfToRichDocxFailsInsteadOfFabricatingContent() {
+        // A file that is not a readable PDF yields no extracted text; the
+        // conversion must fail rather than invent document body text and
+        // report success.
+        val unreadablePdf = File(context.cacheDir, "not_a_real_pdf.pdf")
+        unreadablePdf.writeBytes("this is not a PDF document".toByteArray())
+        val targetDocx = File(context.filesDir, "documents/Unreadable_Conversion.docx")
+        targetDocx.delete()
+
+        val error = assertThrows(IllegalStateException::class.java) {
+            runBlocking {
+                com.example.engine.core.AdvancedPdfOperationsEngine.convertPdfToRichDocx(
+                    context = context,
+                    pdfUri = Uri.fromFile(unreadablePdf),
+                    outputFileName = "Unreadable_Conversion.docx"
+                )
+            }
+        }
+        assertTrue(error.message.orEmpty().contains("No readable text"))
+        assertFalse("No DOCX may be produced from fabricated content", targetDocx.exists())
+
+        // The extractor itself must also report emptiness honestly.
+        val pages = runBlocking {
+            com.example.engine.core.AdvancedPdfOperationsEngine.extractRichTextFromPdf(
+                context = context,
+                pdfUri = Uri.fromFile(unreadablePdf)
+            )
+        }
+        assertTrue(pages.all { page -> page.paragraphs.isEmpty() && page.detectedTables.isEmpty() })
+    }
+
+    @Test
+    fun testLoadDocumentClearsPreviousDocumentState() {
+        val viewModel = PdfEditorViewModel(context)
+        val elem = TextElement(
+            pageIndex = 0,
+            x = 50f,
+            y = 100f,
+            width = 120f,
+            height = 30f,
+            text = "Previous document text",
+            fontSizePt = 16f
+        )
+        viewModel.addElement(elem)
+        viewModel.copyElement(elem.id)
+        assertEquals(elem.id, viewModel.selectedElementId.value)
+        assertTrue(viewModel.hasClipboard())
+        assertTrue(viewModel.canUndo())
+
+        // Opening another document must synchronously drop every cache that
+        // belonged to the previous one (detected words are keyed only by
+        // page index, so a stale cache would leak across documents).
+        viewModel.loadDocument(Uri.parse("content://docs/other.pdf"), "other.pdf")
+
+        assertTrue(viewModel.elements.value.isEmpty())
+        assertTrue(viewModel.detectedWords.value.isEmpty())
+        assertTrue(viewModel.selectedWords.value.isEmpty())
+        assertEquals(null, viewModel.selectedElementId.value)
+        assertFalse(viewModel.hasClipboard())
+        assertEquals(null, viewModel.cachedClipboardText)
+        assertFalse(viewModel.canUndo())
+        assertFalse(viewModel.canRedo())
+    }
+
+    @Test
     fun testSupportedDocumentFormatsAndMimeResolution() {
         val sharingManager = com.example.core.sharing.FileSharingManager
         assertEquals("application/pdf", sharingManager.getMimeTypeForFile("document.pdf"))

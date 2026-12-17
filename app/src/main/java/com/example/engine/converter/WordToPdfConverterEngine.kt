@@ -12,6 +12,7 @@ import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.w3c.dom.Element
@@ -20,6 +21,10 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.util.zip.ZipInputStream
+import com.example.engine.office.BoundedZipBudget
+import com.example.engine.office.CountingInputStream
+import com.example.engine.office.OfficePackageLimits
+import com.example.engine.office.ZipLimits
 import javax.xml.parsers.DocumentBuilderFactory
 
 /**
@@ -194,38 +199,89 @@ object WordToPdfConverterEngine {
         val lastParagraphText: String
     )
 
+    // Image safety caps: a page image never needs more than ~2048 px on a
+    // side at print resolution, and retained bitmaps are bounded in total.
+    private const val MAX_IMAGE_ENTRY_BYTES: Long = 32L * 1024 * 1024
+    private const val MAX_IMAGES: Int = 100
+    private const val MAX_IMAGE_DIMENSION_PX: Int = 2048
+    private const val MAX_IMAGE_PIXELS: Long = 4L * 1024 * 1024
+    private const val MAX_TOTAL_IMAGE_PIXELS: Long = 16L * 1024 * 1024
+
+    /**
+     * Bounds-decodes an embedded image: reads only its header first, then
+     * decodes a power-of-two downsample that fits the dimension/pixel caps,
+     * so a huge crafted image cannot allocate a full-resolution bitmap.
+     * Returns null for undecodable data or when the retained-pixel budget
+     * is exhausted.
+     */
+    private fun decodeBoundedImage(bytes: ByteArray, retainedPixels: Long): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val sample = OfficePackageLimits.calculateSampleSize(
+            bounds.outWidth, bounds.outHeight, MAX_IMAGE_DIMENSION_PX, MAX_IMAGE_PIXELS
+        )
+        val decodedPixels = (bounds.outWidth / sample).toLong() * (bounds.outHeight / sample)
+        if (retainedPixels + decodedPixels > MAX_TOTAL_IMAGE_PIXELS) return null
+        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+    }
+
     private fun parseDocxPackage(context: Context, uri: Uri): ParsedDocxResult {
         val imagesMap = mutableMapOf<String, Bitmap>()
         val relsMap = mutableMapOf<String, String>()
         var documentXmlBytes: ByteArray? = null
+        var retainedImagePixels = 0L
 
         try {
-            context.contentResolver.openInputStream(uri)?.use { inStream ->
-                ZipInputStream(inStream).use { zip ->
+            context.contentResolver.openInputStream(uri)?.use { rawStream ->
+                val counting = CountingInputStream(rawStream)
+                val budget = BoundedZipBudget(
+                    limits = ZipLimits(
+                        maxTotalUncompressedBytes =
+                            OfficePackageLimits.MAX_RETAINED_TOTAL_UNCOMPRESSED_BYTES
+                    ),
+                    compressedBytesProvider = { counting.bytesRead }
+                )
+                ZipInputStream(counting).use { zip ->
                     var entry = zip.nextEntry
                     while (entry != null) {
+                        val safeName = budget.beginEntry(entry.name)
                         when {
-                            entry.name == "word/document.xml" -> {
-                                documentXmlBytes = zip.readBytes()
+                            entry.isDirectory -> Unit
+                            safeName == "word/document.xml" -> {
+                                documentXmlBytes = budget.readEntryBytes(zip, safeName)
                             }
-                            entry.name == "word/_rels/document.xml.rels" -> {
-                                val relsXml = zip.readBytes().toString(Charsets.UTF_8)
+                            safeName == "word/_rels/document.xml.rels" -> {
+                                val relsXml = budget.readEntryBytes(zip, safeName)
+                                    .toString(Charsets.UTF_8)
                                 parseRelationships(relsXml, relsMap)
                             }
-                            entry.name.startsWith("word/media/") -> {
-                                val imgBytes = zip.readBytes()
-                                val bmp = BitmapFactory.decodeByteArray(imgBytes, 0, imgBytes.size)
+                            safeName.startsWith("word/media/") &&
+                                imagesMap.values.toSet().size < MAX_IMAGES -> {
+                                val imgBytes = budget.readEntryBytes(
+                                    zip, safeName, maxEntryBytes = MAX_IMAGE_ENTRY_BYTES
+                                )
+                                val bmp = decodeBoundedImage(imgBytes, retainedImagePixels)
                                 if (bmp != null) {
-                                    imagesMap[entry.name] = bmp
-                                    imagesMap[entry.name.removePrefix("word/")] = bmp
+                                    retainedImagePixels += bmp.width.toLong() * bmp.height
+                                    imagesMap[safeName] = bmp
+                                    imagesMap[safeName.removePrefix("word/")] = bmp
                                 }
                             }
+                            // Everything else (including media past the image
+                            // cap) is drained under the same budget instead of
+                            // being skipped with unbounded decompression.
+                            else -> budget.skipEntry(zip, safeName)
                         }
                         zip.closeEntry()
                         entry = zip.nextEntry
                     }
                 }
             }
+        } catch (error: CancellationException) {
+            imagesMap.values.toSet().forEach { if (!it.isRecycled) it.recycle() }
+            throw error
         } catch (error: Exception) {
             imagesMap.values.toSet().forEach { if (!it.isRecycled) it.recycle() }
             throw IllegalArgumentException("The selected Word file could not be read as a valid DOCX package: ${error.message}", error)
@@ -236,6 +292,9 @@ object WordToPdfConverterEngine {
 
         return try {
             parseDocumentXml(documentXml, relsMap, imagesMap)
+        } catch (error: CancellationException) {
+            imagesMap.values.toSet().forEach { if (!it.isRecycled) it.recycle() }
+            throw error
         } catch (error: Exception) {
             imagesMap.values.toSet().forEach { if (!it.isRecycled) it.recycle() }
             throw IllegalArgumentException("The Word document structure could not be parsed: ${error.message}", error)

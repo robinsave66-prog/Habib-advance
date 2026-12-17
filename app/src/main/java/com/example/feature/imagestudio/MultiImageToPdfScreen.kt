@@ -65,6 +65,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -100,12 +101,12 @@ fun MultiImageToPdfScreen(
 
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showNameDialog by remember { mutableStateOf(false) }
-    var outputNameInput by remember { mutableStateOf("Images_Document_${System.currentTimeMillis() % 10000}") }
+    var outputNameInput by rememberSaveable(key = "imagestudio_outputNameInput") { mutableStateOf("Images_Document_${System.currentTimeMillis() % 10000}") }
     var previewImageItem by remember { mutableStateOf<ImageItem?>(null) }
     var captionEditingItem by remember { mutableStateOf<ImageItem?>(null) }
-    var captionTextInput by remember { mutableStateOf("") }
-    var captionTextColorInput by remember { mutableStateOf(0xFF0F3B66) }
-    var captionBgColorInput by remember { mutableStateOf<Long?>(0xCCFFFFFF) }
+    var captionTextInput by rememberSaveable(key = "imagestudio_captionTextInput") { mutableStateOf("") }
+    var captionTextColorInput by rememberSaveable(key = "imagestudio_captionTextColorInput") { mutableStateOf(0xFF0F3B66) }
+    var captionBgColorInput by rememberSaveable(key = "imagestudio_captionBgColorInput") { mutableStateOf<Long?>(0xCCFFFFFF) }
 
     // Multi-image picker launcher
     val pickMultipleMedia = rememberLauncherForActivityResult(

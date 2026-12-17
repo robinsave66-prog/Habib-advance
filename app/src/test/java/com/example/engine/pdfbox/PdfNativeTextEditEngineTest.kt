@@ -4,6 +4,11 @@ import android.content.Context
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.cos.COSArray
+import com.tom_roush.pdfbox.cos.COSDictionary
+import com.tom_roush.pdfbox.cos.COSFloat
+import com.tom_roush.pdfbox.cos.COSName
+import com.tom_roush.pdfbox.cos.COSString
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
@@ -285,6 +290,61 @@ class PdfNativeTextEditEngineTest {
             "The TJ array rewrite must preserve the suffix position (old=$originalEndX, new=$editedEndX)",
             kotlin.math.abs(originalEndX - editedEndX) < 0.1f
         )
+    }
+
+    @Test
+    fun replacedTextIsNotRecoverableFromOutputBytes() = runBlocking {
+        val secret = "ZQXSECRETTOKEN98765"
+        val secretSource = File(context.cacheDir, "native-text-edit-secret-source.pdf")
+        PDDocument().use { document ->
+            val page = PDPage(PDRectangle(420f, 600f))
+            document.addPage(page)
+            PDPageContentStream(document, page).use { stream ->
+                stream.beginText()
+                stream.setFont(PDType1Font.HELVETICA, 12f)
+                stream.newLineAtOffset(40f, 540f)
+                stream.showText("Start $secret End")
+                stream.endText()
+            }
+            page.cosObject.setItem(COSName.ANNOTS, COSArray().apply {
+                add(COSDictionary().apply {
+                    setItem(COSName.SUBTYPE, COSName.getPDFName("Text"))
+                    setItem(COSName.RECT, COSArray().apply {
+                        add(COSFloat(10f)); add(COSFloat(10f))
+                        add(COSFloat(40f)); add(COSFloat(40f))
+                    })
+                    setItem(COSName.getPDFName("Contents"), COSString("KEEP-NOTE"))
+                    setItem(COSName.getPDFName("P"), page.cosObject)
+                })
+            })
+            // Document-level copies of the secret must not be carried over either.
+            document.documentInformation.title = secret
+            document.documentCatalog.cosObject.setItem(COSName.NAMES, COSDictionary().apply {
+                setItem(COSName.EMBEDDED_FILES, COSDictionary().apply {
+                    setItem(COSName.getPDFName("Names"), COSArray().apply {
+                        add(COSString(secret))
+                        add(COSDictionary())
+                    })
+                })
+            })
+            document.save(secretSource)
+        }
+
+        File(context.filesDir, "documents/native-text-edit-secret-output.pdf").delete()
+        val output = engine.replaceText(
+            Uri.fromFile(secretSource), 0, secret, "REPLACEDTOKEN",
+            "native-text-edit-secret-output.pdf"
+        )
+        assertSecretAbsentFromSavedPdf(output, secret)
+        PDDocument.load(output).use { edited ->
+            val text = PDFTextStripper().getText(edited)
+            assertTrue(text.contains("Start REPLACEDTOKEN End"))
+            assertFalse(text.contains(secret))
+            assertTrue(
+                "Page note annotation must be preserved",
+                edited.getPage(0).annotations.any { it.contents == "KEEP-NOTE" }
+            )
+        }
     }
 
     private fun findGlyphX(file: File, glyph: String): Float {

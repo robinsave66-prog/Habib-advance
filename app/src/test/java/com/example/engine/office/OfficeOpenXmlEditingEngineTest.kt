@@ -552,6 +552,34 @@ class OfficeOpenXmlEditingEngineTest {
     }
 
 
+
+    @Test fun docxWithZipSlipEntryIsRejectedAndProducesNoOutput() {
+        val file = zip("office-zip-slip.docx", mapOf(
+            "word/document.xml" to """<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Hello</w:t></w:r></w:p></w:body></w:document>""",
+            "../evil.xml" to "evil"
+        ))
+        var rejected = false
+        try {
+            runBlocking { engine.replaceDocxText(Uri.fromFile(file), "Hello", "Changed", "zip-slip-out.docx") }
+        } catch (_: IllegalArgumentException) { rejected = true }
+        assertTrue("Entries escaping the package root must be rejected", rejected)
+        assertFalse(File(context.filesDir, "documents/zip-slip-out.docx").exists())
+    }
+
+    @Test fun docxWithCompressionBombEntryIsRejectedAndProducesNoOutput() {
+        // 3 MiB of NUL bytes deflates to a few KiB (ratio >> 200:1 cap).
+        val file = zip("office-bomb.docx", mapOf(
+            "word/document.xml" to """<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Hello</w:t></w:r></w:p></w:body></w:document>""",
+            "word/media/bomb.bin" to "\u0000".repeat(3 * 1024 * 1024)
+        ))
+        var rejected = false
+        try {
+            runBlocking { engine.replaceDocxText(Uri.fromFile(file), "Hello", "Changed", "bomb-out.docx") }
+        } catch (_: IllegalArgumentException) { rejected = true }
+        assertTrue("Zip-bomb entries must be rejected before decompression", rejected)
+        assertFalse(File(context.filesDir, "documents/bomb-out.docx").exists())
+    }
+
     private fun zip(name: String, entries: Map<String, String>): File {
         val file = File(context.cacheDir, name)
         ZipOutputStream(file.outputStream()).use { out ->

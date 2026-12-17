@@ -59,6 +59,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshots.SnapshotStateList
+import androidx.compose.runtime.toMutableStateList
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -68,6 +72,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.core.state.takePersistableReadGrant
+import com.example.core.state.NullableUriSaver
 import com.example.core.sharing.FileSharingManager
 import com.example.engine.pdfbox.PdfBoxDocumentEngine
 import com.example.feature.filemanager.formatFileSize
@@ -97,17 +103,31 @@ fun MergeSplitPdfScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var currentMode by remember { mutableStateOf(initialMode) }
+    var currentMode by rememberSaveable(key = "merge_currentMode") { mutableStateOf(initialMode) }
 
-    // Merge State
-    val mergeItems = remember { mutableStateListOf<MergeItem>() }
-    var mergeOutputName by remember { mutableStateOf("Merged_Document_${System.currentTimeMillis() % 10000}.pdf") }
+    // Merge State. The queue survives process death via a flat
+    // (uri, name, size) string list; URIs get a persistable grant below.
+    val mergeItems = rememberSaveable(
+        key = "merge_queue",
+        saver = listSaver<SnapshotStateList<MergeItem>, String>(
+            save = { list ->
+                list.flatMap { listOf(it.uri.toString(), it.name, it.size.toString()) }
+            },
+            restore = { flat ->
+                flat.chunked(3)
+                    .filter { it.size == 3 }
+                    .map { MergeItem(Uri.parse(it[0]), it[1], it[2].toLongOrNull() ?: 0L) }
+                    .toMutableStateList()
+            }
+        )
+    ) { mutableStateListOf<MergeItem>() }
+    var mergeOutputName by rememberSaveable(key = "merge_mergeOutputName") { mutableStateOf("Merged_Document_${System.currentTimeMillis() % 10000}.pdf") }
 
     // Split State
-    var splitSourceUri by remember { mutableStateOf<Uri?>(null) }
-    var splitSourceName by remember { mutableStateOf<String?>(null) }
-    var splitPageRangeInput by remember { mutableStateOf("1-3") }
-    var splitOutputName by remember { mutableStateOf("Split_Document_${System.currentTimeMillis() % 10000}.pdf") }
+    var splitSourceUri by rememberSaveable(key = "merge_splitSourceUri", stateSaver = NullableUriSaver) { mutableStateOf<Uri?>(null) }
+    var splitSourceName by rememberSaveable(key = "merge_splitSourceName") { mutableStateOf<String?>(null) }
+    var splitPageRangeInput by rememberSaveable(key = "merge_splitPageRangeInput") { mutableStateOf("1-3") }
+    var splitOutputName by rememberSaveable(key = "merge_splitOutputName") { mutableStateOf("Split_Document_${System.currentTimeMillis() % 10000}.pdf") }
 
     var isProcessing by remember { mutableStateOf(false) }
     var resultSuccessFile by remember { mutableStateOf<File?>(null) }
@@ -117,6 +137,7 @@ fun MergeSplitPdfScreen(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris: List<Uri> ->
         for (u in uris) {
+            context.takePersistableReadGrant(u)
             val name = queryDocName(context, u) ?: "Document_${mergeItems.size + 1}.pdf"
             val size = queryDocSize(context, u) ?: 0L
             mergeItems.add(MergeItem(u, name, size))
@@ -128,6 +149,7 @@ fun MergeSplitPdfScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
+            context.takePersistableReadGrant(uri)
             splitSourceUri = uri
             splitSourceName = queryDocName(context, uri) ?: "Source.pdf"
         }

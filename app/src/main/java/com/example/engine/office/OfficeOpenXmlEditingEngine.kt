@@ -85,7 +85,8 @@ class OfficeOpenXmlEditingEngine(private val context: Context) {
         require(oldText.isNotEmpty()) { "Find text cannot be empty." }
         validateTextStyle(style)
         var matchesAcrossPackage = 0
-        editTextPackage(sourceUri, outputFileName, "docx") { name, bytes ->
+        editTextPackage(sourceUri, outputFileName, "docx",
+            materialize = { it.matches(Regex("word/(document|header\\d*|footer\\d*|footnotes|endnotes)\\.xml")) }) { name, bytes ->
             if (name.matches(Regex("word/(document|header\\d*|footer\\d*|footnotes|endnotes)\\.xml"))) {
                 val xml = parse(bytes)
                 if (replaceUnique(xml, WORD_NS, "p", "t", oldText, newText, "DOCX", style)) {
@@ -103,7 +104,8 @@ class OfficeOpenXmlEditingEngine(private val context: Context) {
         require(oldText.isNotEmpty()) { "Find text cannot be empty." }
         validateTextStyle(style)
         var matchesAcrossPackage = 0
-        editTextPackage(sourceUri, outputFileName, "pptx") { name, bytes ->
+        editTextPackage(sourceUri, outputFileName, "pptx",
+            materialize = { it.matches(Regex("ppt/slides/slide\\d+\\.xml")) }) { name, bytes ->
             if (name.matches(Regex("ppt/slides/slide\\d+\\.xml"))) {
                 val xml = parse(bytes)
                 if (replaceUnique(xml, DRAWING_NS, "p", "t", oldText, newText, "PPTX", style)) {
@@ -153,7 +155,7 @@ class OfficeOpenXmlEditingEngine(private val context: Context) {
         try {
             val worksheet = resolveSheet(source, sheetName)
             var worksheetUpdated = false
-            rewriteZip(source, output) { name, bytes ->
+            rewriteZip(source, output, materialize = { it == worksheet || it == "xl/workbook.xml" }) { name, bytes ->
                 when (name) {
                     worksheet -> {
                         val xml = parse(bytes)
@@ -216,7 +218,8 @@ class OfficeOpenXmlEditingEngine(private val context: Context) {
                 val styleIndex = ZipFile(source).use { packageZip ->
                     val stylesEntry = packageZip.getEntry("xl/styles.xml")
                         ?: throw IllegalArgumentException("Workbook styles.xml is missing.")
-                    val stylesXml = parse(packageZip.getInputStream(stylesEntry).use { it.readBytes() })
+                    val stylesXml = parse(BoundedZipBudget(compressedBytesProvider = { source.length() })
+                        .readEntryBytes(packageZip.getInputStream(stylesEntry), "xl/styles.xml", stylesEntry.compressedSize))
                     val cellXfs = stylesXml.getElementsByTagNameNS(SHEET_NS, "cellXfs").item(0) as? Element
                     val existingStyles = cellXfs?.let { node ->
                         (0 until node.childNodes.length).count { node.childNodes.item(it) is Element }
@@ -224,7 +227,7 @@ class OfficeOpenXmlEditingEngine(private val context: Context) {
                     // appendXlsxStyle inserts a base XF when the style table is absent or empty.
                     if (existingStyles == 0) 1 else existingStyles
                 }
-                rewriteZip(source, output) { name, bytes ->
+                rewriteZip(source, output, materialize = { it == worksheet || it == "xl/styles.xml" }) { name, bytes ->
                     when (name) {
                         "xl/styles.xml" -> {
                             val xml = parse(bytes)
@@ -355,7 +358,7 @@ class OfficeOpenXmlEditingEngine(private val context: Context) {
     suspend fun setDocxTableCellText(sourceUri: Uri, tableIndex: Int, rowIndex: Int, cellIndex: Int,
         text: String, outputFileName: String = "Edited_Table.docx"): File = withContext(Dispatchers.IO) {
         require(tableIndex >= 0 && rowIndex >= 0 && cellIndex >= 0) { "Table, row and cell indexes must be zero or greater." }
-        editTextPackage(sourceUri, outputFileName, "docx") { name, bytes ->
+        editTextPackage(sourceUri, outputFileName, "docx", materialize = { it == "word/document.xml" }) { name, bytes ->
             if (name != "word/document.xml") bytes else {
                 val xml = parse(bytes)
                 val tables = xml.getElementsByTagNameNS(WORD_NS, "tbl")
@@ -397,7 +400,7 @@ class OfficeOpenXmlEditingEngine(private val context: Context) {
             layout.topMarginTwips + layout.bottomMarginTwips < layout.pageHeightTwips) {
             "Word page margins must leave printable space."
         }
-        editTextPackage(sourceUri, outputFileName, "docx") { name, bytes ->
+        editTextPackage(sourceUri, outputFileName, "docx", materialize = { it == "word/document.xml" }) { name, bytes ->
             if (name != "word/document.xml") bytes else {
                 val xml = parse(bytes)
                 val body = xml.getElementsByTagNameNS(WORD_NS, "body").item(0) as? Element
@@ -435,7 +438,7 @@ class OfficeOpenXmlEditingEngine(private val context: Context) {
         require(geometry.width > 0 && geometry.height > 0 && geometry.x >= 0 && geometry.y >= 0) {
             "Picture position and dimensions must be valid positive EMU values."
         }
-        editTextPackage(sourceUri, outputFileName, "docx") { name, bytes ->
+        editTextPackage(sourceUri, outputFileName, "docx", materialize = { it == "word/document.xml" }) { name, bytes ->
             if (name != "word/document.xml") bytes else {
                 val xml = parse(bytes)
                 val docPr = xml.getElementsByTagNameNS(WORD_DRAWING_NS, "docPr")
@@ -480,7 +483,7 @@ class OfficeOpenXmlEditingEngine(private val context: Context) {
         require(fillColorHex == null || fillColorHex.matches(Regex("^[0-9A-Fa-f]{6}$"))) {
             "Table cell fill must be a six-digit RGB value."
         }
-        editTextPackage(sourceUri, outputFileName, "docx") { name, bytes ->
+        editTextPackage(sourceUri, outputFileName, "docx", materialize = { it == "word/document.xml" }) { name, bytes ->
             if (name != "word/document.xml") bytes else {
                 val xml = parse(bytes)
                 val tables = xml.getElementsByTagNameNS(WORD_NS, "tbl")
@@ -543,7 +546,7 @@ class OfficeOpenXmlEditingEngine(private val context: Context) {
     suspend fun setXlsxSheetVisibility(sourceUri: Uri, sheetName: String, visible: Boolean,
         outputFileName: String = "Updated_Workbook_Sheets.xlsx"): File = withContext(Dispatchers.IO) {
         require(sheetName.isNotBlank()) { "Select a worksheet." }
-        editTextPackage(sourceUri, outputFileName, "xlsx") { name, bytes ->
+        editTextPackage(sourceUri, outputFileName, "xlsx", materialize = { it == "xl/workbook.xml" }) { name, bytes ->
             if (name != "xl/workbook.xml") bytes else {
                 val xml = parse(bytes)
                 val sheets = xml.getElementsByTagNameNS(SHEET_NS, "sheet")
@@ -578,7 +581,7 @@ class OfficeOpenXmlEditingEngine(private val context: Context) {
         val source = copySource(sourceUri); val output = outputFile(outputFileName, "xlsx")
         try {
             val worksheet = resolveSheet(source, sheetName)
-            rewriteZip(source, output) { name, bytes ->
+            rewriteZip(source, output, materialize = { it == worksheet }) { name, bytes ->
                 if (name != worksheet) bytes else {
                     val xml = parse(bytes)
                     val data = xml.getElementsByTagNameNS(SHEET_NS, "sheetData").item(0) as? Element
@@ -604,7 +607,7 @@ class OfficeOpenXmlEditingEngine(private val context: Context) {
         try {
             val worksheet = resolveSheet(source, sheetName)
             val targetColumn = columnIndex(normalized)
-            rewriteZip(source, output) { name, bytes ->
+            rewriteZip(source, output, materialize = { it == worksheet }) { name, bytes ->
                 if (name != worksheet) bytes else {
                     val xml = parse(bytes)
                     val root = xml.documentElement
@@ -648,7 +651,7 @@ class OfficeOpenXmlEditingEngine(private val context: Context) {
                 "Shape outline must be a six-digit RGB value."
             }
             require(style.fillColorHex != null || style.lineColorHex != null) { "Choose a fill or outline color." }
-            editTextPackage(sourceUri, outputFileName, "pptx") { name, bytes ->
+            editTextPackage(sourceUri, outputFileName, "pptx", materialize = { it == "ppt/slides/slide$slideNumber.xml" }) { name, bytes ->
                 if (name != "ppt/slides/slide$slideNumber.xml") bytes else {
                     val xml = parse(bytes)
                     val names = xml.getElementsByTagNameNS(PRESENTATION_NS, "cNvPr")
@@ -698,7 +701,7 @@ class OfficeOpenXmlEditingEngine(private val context: Context) {
                 (geometry.rotationDegrees.isFinite() && geometry.rotationDegrees in -360f..360f)) {
                 "Object rotation must be between -360 and 360 degrees."
             }
-            editTextPackage(sourceUri, outputFileName, "pptx") { name, bytes ->
+            editTextPackage(sourceUri, outputFileName, "pptx", materialize = { it == "ppt/slides/slide$slideNumber.xml" }) { name, bytes ->
                 if (name != "ppt/slides/slide$slideNumber.xml") bytes else {
                     val xml = parse(bytes)
                     val names = xml.getElementsByTagNameNS("http://schemas.openxmlformats.org/presentationml/2006/main", "cNvPr")
@@ -733,7 +736,7 @@ class OfficeOpenXmlEditingEngine(private val context: Context) {
     suspend fun setPptxSlideSize(sourceUri: Uri, widthEmu: Long, heightEmu: Long,
         outputFileName: String = "Resized_Slides.pptx"): File = withContext(Dispatchers.IO) {
         require(widthEmu > 0 && heightEmu > 0) { "Slide dimensions must be greater than zero." }
-        editTextPackage(sourceUri, outputFileName, "pptx") { name, bytes ->
+        editTextPackage(sourceUri, outputFileName, "pptx", materialize = { it == "ppt/presentation.xml" }) { name, bytes ->
             if (name != "ppt/presentation.xml") bytes else {
                 val xml = parse(bytes)
                 val size = xml.getElementsByTagNameNS("http://schemas.openxmlformats.org/presentationml/2006/main", "sldSz").item(0) as? Element
@@ -808,13 +811,19 @@ class OfficeOpenXmlEditingEngine(private val context: Context) {
             cell.appendChild(inline)
         }
     }
+    /**
+     * [materialize] selects the XML parts the transform may load into memory;
+     * every other part (media, embeddings, ...) is streamed through with
+     * decompression caps instead of being read as a whole [ByteArray].
+     */
     private suspend fun editTextPackage(uri: Uri, name: String, extension: String,
+        materialize: (String) -> Boolean,
         transform: (String, ByteArray) -> ByteArray): File {
         val source = copySource(uri)
         val output = outputFile(name, extension)
         try {
             var modified = false
-            rewriteZip(source, output) { entry, bytes ->
+            rewriteZip(source, output, materialize) { entry, bytes ->
                 val changed = transform(entry, bytes)
                 if (!changed.contentEquals(bytes)) modified = true
                 changed
@@ -829,11 +838,19 @@ class OfficeOpenXmlEditingEngine(private val context: Context) {
 
     private fun copySource(uri: Uri): File {
         val file = File(context.cacheDir, "office-source-" + System.nanoTime() + ".zip")
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            file.outputStream().use { output -> input.copyTo(output) }
-        } ?: throw IllegalArgumentException("Cannot open source Office document.")
-        require(file.length() > 0L) { "Selected Office document is empty." }
-        return file
+        try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                file.outputStream().use { output ->
+                    copyBounded(input, output, OfficePackageLimits.MAX_SOURCE_BYTES,
+                        "Selected Office document")
+                }
+            } ?: throw IllegalArgumentException("Cannot open source Office document.")
+            require(file.length() > 0L) { "Selected Office document is empty." }
+            return file
+        } catch (error: Exception) {
+            file.delete()
+            throw error
+        }
     }
 
     private fun outputFile(name: String, extension: String): File {
@@ -849,16 +866,56 @@ class OfficeOpenXmlEditingEngine(private val context: Context) {
         return candidate
     }
 
-    private fun rewriteZip(source: File, output: File, transform: (String, ByteArray) -> ByteArray) {
+    /**
+     * Rewrites the package entry by entry under [BoundedZipBudget] caps:
+     * entry count, sanitised names (no zip-slip), per-part and total inflated
+     * size, and compression ratio. Parts the [materialize] predicate rejects
+     * are streamed straight to the output and never loaded into memory.
+     */
+    private fun rewriteZip(
+        source: File,
+        output: File,
+        materialize: (String) -> Boolean,
+        transform: (String, ByteArray) -> ByteArray
+    ) {
         ZipFile(source).use { input ->
+            val budget = BoundedZipBudget(compressedBytesProvider = { source.length() })
+            // Pre-flight on central-directory metadata so a bomb is rejected
+            // before anything is inflated. Declared sizes can lie, so the
+            // streaming budget below still enforces the real byte counts.
+            val declared = java.util.Collections.list(input.entries())
+            var declaredTotal = 0L
+            for (entry in declared) {
+                val safeName = budget.beginEntry(entry.name)
+                if (!entry.isDirectory) {
+                    budget.checkDeclaredEntry(safeName, entry.size, entry.compressedSize,
+                        materialize(safeName))
+                    if (entry.size > 0) declaredTotal += entry.size
+                }
+            }
+            if (declaredTotal > OfficePackageLimits.MAX_TOTAL_UNCOMPRESSED_BYTES) {
+                throw ZipLimitException(
+                    "Office package expands beyond " +
+                        "${OfficePackageLimits.MAX_TOTAL_UNCOMPRESSED_BYTES / (1024 * 1024)} MiB; " +
+                        "refusing to open it (possible zip bomb)."
+                )
+            }
             ZipOutputStream(FileOutputStream(output)).use { target ->
-                val entries = input.entries()
-                while (entries.hasMoreElements()) {
-                    val entry = entries.nextElement()
-                    val bytes = input.getInputStream(entry).use { it.readBytes() }
-                    val next = ZipEntry(entry.name).apply { time = entry.time; comment = entry.comment }
+                for (entry in declared) {
+                    val safeName = OfficePackageLimits.sanitizeEntryName(entry.name)
+                    val next = ZipEntry(safeName).apply { time = entry.time; comment = entry.comment }
                     target.putNextEntry(next)
-                    target.write(transform(entry.name, bytes))
+                    if (!entry.isDirectory) {
+                        input.getInputStream(entry).use { entryStream ->
+                            if (materialize(safeName)) {
+                                val bytes = budget.readEntryBytes(
+                                    entryStream, safeName, entry.compressedSize)
+                                target.write(transform(safeName, bytes))
+                            } else {
+                                budget.copyEntry(entryStream, target, safeName, entry.compressedSize)
+                            }
+                        }
+                    }
                     target.closeEntry()
                 }
             }
@@ -867,10 +924,15 @@ class OfficeOpenXmlEditingEngine(private val context: Context) {
 
     private fun resolveSheet(file: File, name: String): String {
         ZipFile(file).use { zip ->
-            val workbook = parse(zip.getInputStream(zip.getEntry("xl/workbook.xml")
-                ?: error("XLSX workbook.xml is missing.")).use { it.readBytes() })
-            val rels = parse(zip.getInputStream(zip.getEntry("xl/_rels/workbook.xml.rels")
-                ?: error("XLSX workbook relationships are missing.")).use { it.readBytes() })
+            val budget = BoundedZipBudget(compressedBytesProvider = { file.length() })
+            fun readPart(name: String): ByteArray {
+                val entry = zip.getEntry(name) ?: error("XLSX $name is missing.")
+                return zip.getInputStream(entry).use { stream ->
+                    budget.readEntryBytes(stream, name, entry.compressedSize)
+                }
+            }
+            val workbook = parse(readPart("xl/workbook.xml"))
+            val rels = parse(readPart("xl/_rels/workbook.xml.rels"))
             val nodes = rels.getElementsByTagNameNS(PKG_REL_NS, "Relationship")
             val sheets = workbook.getElementsByTagNameNS(SHEET_NS, "sheet")
             for (i in 0 until sheets.length) {
